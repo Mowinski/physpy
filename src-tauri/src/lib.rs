@@ -197,6 +197,23 @@ pub struct PythonListResponse {
     interpreters: Vec<PythonInterpreterInfo>,
 }
 
+#[derive(Serialize, Clone)]
+pub struct ManagedPythonStatus {
+    ready: bool,
+    venv_path: String,
+    python_path: Option<String>,
+    uv_available: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ManagedPythonProgress {
+    step: String,
+    message: String,
+    progress: u8,
+    done: bool,
+    error: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AiAssistResult {
     code: String,
@@ -216,6 +233,14 @@ pub struct AiAssistResult {
 pub struct AiChatMessageDto {
     pub role: String,
     pub content: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct AiChatContextFileDto {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -459,6 +484,9 @@ fn python_exe() -> String {
     if let Ok(p) = std::env::var("PHYSPY_PYTHON") {
         return p;
     }
+    if let Some(managed_py) = managed_python_exe() {
+        return managed_py.to_string_lossy().into_owned();
+    }
     if cfg!(windows) {
         return "python".to_string();
     }
@@ -497,7 +525,12 @@ fn probe_python(path: &str) -> Result<PythonInterpreterInfo, String> {
     }
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let norm_path = normalize_interpreter_path(Path::new(path)).to_string_lossy().into_owned();
-    let label = if path.contains(".venv") || path.contains("/venv/") {
+    let is_managed = managed_venv_dir()
+        .map(|d| norm_path.starts_with(&*d.to_string_lossy()) || path.contains(".physpy/runtime/.venv") || path.contains(".physpy\\runtime\\.venv"))
+        .unwrap_or(false);
+    let label = if is_managed {
+        format!("Python {version} (PhysPy Built-in)")
+    } else if path.contains(".venv") || path.contains("/venv/") || path.contains("\\venv\\") {
         format!("Python {version} (venv)")
     } else if path.contains("homebrew") {
         format!("Python {version} (Homebrew)")
@@ -904,6 +937,7 @@ async fn ai_chat(
     messages: Vec<AiChatMessageDto>,
     notebook_source: String,
     exports: HashMap<String, String>,
+    context_files: Option<Vec<AiChatContextFileDto>>,
     workspace_dir: Option<String>,
 ) -> Result<AiChatResult, String> {
     blocking(move || {
@@ -917,6 +951,7 @@ async fn ai_chat(
             "messages": messages,
             "notebook_source": notebook_source,
             "exports": exports,
+            "context_files": context_files.unwrap_or_default(),
         });
         let out = physpy(&["ai".into()], &payload.to_string(), None)?;
         let raw = out.stdout.trim();
@@ -1704,11 +1739,18 @@ async fn list_python_interpreters(
         let mut candidates: Vec<PathBuf> = Vec::new();
 
         candidates.push(PathBuf::from(&current));
+        if let Some(managed_py) = managed_python_exe() {
+            candidates.push(managed_py);
+        }
         if let Some(ws) = workspace_dir {
             let ws_path = PathBuf::from(ws);
             candidates.push(ws_path.join(".venv/bin/python3"));
             candidates.push(ws_path.join("venv/bin/python3"));
             candidates.push(ws_path.join("transpiler/.venv/bin/python3"));
+            if cfg!(windows) {
+                candidates.push(ws_path.join(".venv/Scripts/python.exe"));
+                candidates.push(ws_path.join("venv/Scripts/python.exe"));
+            }
         }
         candidates.push(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../transpiler/.venv/bin/python3"),
@@ -1878,7 +1920,73 @@ async fn set_file_interpreter(
     .await
 }
 
+const MANAGED_PYTHON_VERSION: &str = "3.12";
+const MANAGED_BASE_PACKAGES: &[&str] = &[
+    "numpy>=2.2.6",
+    "matplotlib>=3.10.9",
+    "pint>=0.24.4",
+    "black>=24.0.0",
+];
+
+fn managed_runtime_dir() -> Option<PathBuf> {
+    home_dir_path().map(|h| h.join(".physpy").join("runtime"))
+}
+
+fn managed_venv_dir() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join(".venv"))
+}
+
+fn managed_python_install_dir() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join("python"))
+}
+
+fn managed_ready_marker() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join(".ready"))
+}
+
+fn managed_python_exe() -> Option<PathBuf> {
+    let venv = managed_venv_dir()?;
+    get_python_exe_in_venv(&venv)
+}
+
 fn find_uv_exe() -> Option<PathBuf> {
+    // 1. Tauri bundled externalBin sidecar next to the current executable
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sidecar_name = if cfg!(windows) { "uv.exe" } else { "uv" };
+            let sidecar = dir.join(sidecar_name);
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
+        }
+    }
+    // 2. Development sidecar in src-tauri/binaries/uv-<target>
+    let binaries_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+    if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
+        let target_os = if cfg!(target_os = "macos") {
+            "apple-darwin"
+        } else if cfg!(target_os = "windows") {
+            "pc-windows"
+        } else {
+            "unknown-linux"
+        };
+        let target_arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with(&format!("uv-{target_arch}-{target_os}")) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    // 3. System uv on PATH or standard install locations
     if let Ok(out) = Command::new("uv").arg("--version").output() {
         if out.status.success() {
             return Some(PathBuf::from("uv"));
@@ -1886,17 +1994,237 @@ fn find_uv_exe() -> Option<PathBuf> {
     }
     let mut candidates = Vec::new();
     if let Some(home) = home_dir_path() {
-        candidates.push(home.join(".local/bin/uv"));
-        candidates.push(home.join(".cargo/bin/uv"));
+        if cfg!(windows) {
+            candidates.push(home.join(".local\\bin\\uv.exe"));
+            candidates.push(home.join(".cargo\\bin\\uv.exe"));
+        } else {
+            candidates.push(home.join(".local/bin/uv"));
+            candidates.push(home.join(".cargo/bin/uv"));
+        }
     }
-    candidates.push(PathBuf::from("/usr/local/bin/uv"));
-    candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
+    if !cfg!(windows) {
+        candidates.push(PathBuf::from("/usr/local/bin/uv"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
+    }
     for c in candidates {
         if c.is_file() {
             return Some(c);
         }
     }
     None
+}
+
+fn emit_managed_progress(
+    app: &tauri::AppHandle,
+    step: &str,
+    message: &str,
+    progress: u8,
+    done: bool,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "managed-python-progress",
+        ManagedPythonProgress {
+            step: step.to_string(),
+            message: message.to_string(),
+            progress,
+            done,
+            error,
+        },
+    );
+}
+
+#[tauri::command]
+async fn check_managed_python_status() -> Result<ManagedPythonStatus, String> {
+    blocking(move || {
+        let venv_dir = managed_venv_dir()
+            .ok_or_else(|| "Cannot determine home directory for ~/.physpy/runtime".to_string())?;
+        let py_exe = managed_python_exe();
+        let marker_ok = managed_ready_marker().map(|m| m.is_file()).unwrap_or(false);
+        let ready = py_exe.is_some() && marker_ok;
+        Ok(ManagedPythonStatus {
+            ready,
+            venv_path: venv_dir.to_string_lossy().into_owned(),
+            python_path: py_exe.map(|p| p.to_string_lossy().into_owned()),
+            uv_available: find_uv_exe().is_some(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn setup_managed_python(
+    app: tauri::AppHandle,
+    reset: Option<bool>,
+) -> Result<PythonInterpreterInfo, String> {
+    let do_reset = reset.unwrap_or(false);
+    blocking(move || {
+        let fail = |step: &str, msg: String| -> String {
+            emit_managed_progress(&app, step, &msg, 0, true, Some(msg.clone()));
+            msg
+        };
+
+        emit_managed_progress(&app, "uv", "Locating bundled uv runtime…", 10, false, None);
+        let uv = find_uv_exe().ok_or_else(|| {
+            fail(
+                "uv",
+                "Could not find bundled or system `uv` executable.".to_string(),
+            )
+        })?;
+
+        let runtime_dir = managed_runtime_dir().ok_or_else(|| {
+            fail("prepare", "Cannot determine home directory.".to_string())
+        })?;
+        let venv_dir = managed_venv_dir().unwrap();
+        let py_install_dir = managed_python_install_dir().unwrap();
+        let ready_marker = managed_ready_marker().unwrap();
+
+        if do_reset {
+            emit_managed_progress(
+                &app,
+                "prepare",
+                "Resetting ~/.physpy/runtime/.venv…",
+                15,
+                false,
+                None,
+            );
+            let _ = std::fs::remove_file(&ready_marker);
+            if venv_dir.exists() {
+                std::fs::remove_dir_all(&venv_dir).map_err(|e| {
+                    fail(
+                        "prepare",
+                        format!("Failed to remove {}: {e}", venv_dir.display()),
+                    )
+                })?;
+            }
+        }
+
+        std::fs::create_dir_all(&runtime_dir).map_err(|e| {
+            fail(
+                "prepare",
+                format!("Failed to create {}: {e}", runtime_dir.display()),
+            )
+        })?;
+        std::fs::create_dir_all(&py_install_dir).map_err(|e| {
+            fail(
+                "prepare",
+                format!("Failed to create {}: {e}", py_install_dir.display()),
+            )
+        })?;
+
+        emit_managed_progress(
+            &app,
+            "python",
+            &format!("Installing Python {MANAGED_PYTHON_VERSION} via uv…"),
+            30,
+            false,
+            None,
+        );
+        let py_out = Command::new(&uv)
+            .arg("python")
+            .arg("install")
+            .arg(MANAGED_PYTHON_VERSION)
+            .env("UV_PYTHON_INSTALL_DIR", &py_install_dir)
+            .output()
+            .map_err(|e| fail("python", format!("Failed to run `uv python install`: {e}")))?;
+        if !py_out.status.success() {
+            let stderr = String::from_utf8_lossy(&py_out.stderr);
+            return Err(fail(
+                "python",
+                format!("`uv python install {MANAGED_PYTHON_VERSION}` failed: {stderr}"),
+            ));
+        }
+
+        emit_managed_progress(
+            &app,
+            "venv",
+            "Creating virtual environment (~/.physpy/runtime/.venv)…",
+            55,
+            false,
+            None,
+        );
+        if !venv_dir.exists() || get_python_exe_in_venv(&venv_dir).is_none() {
+            let venv_out = Command::new(&uv)
+                .arg("venv")
+                .arg(&venv_dir)
+                .arg("--python")
+                .arg(MANAGED_PYTHON_VERSION)
+                .arg("--clear")
+                .env("UV_PYTHON_INSTALL_DIR", &py_install_dir)
+                .output()
+                .map_err(|e| fail("venv", format!("Failed to run `uv venv`: {e}")))?;
+            if !venv_out.status.success() {
+                let stderr = String::from_utf8_lossy(&venv_out.stderr);
+                return Err(fail("venv", format!("`uv venv` failed: {stderr}")));
+            }
+        }
+
+        let venv_py = get_python_exe_in_venv(&venv_dir).ok_or_else(|| {
+            fail(
+                "venv",
+                format!(
+                    "Created venv at {}, but Python executable was not found.",
+                    venv_dir.display()
+                ),
+            )
+        })?;
+
+        emit_managed_progress(
+            &app,
+            "packages",
+            "Installing scientific packages (numpy, matplotlib, pint, black)…",
+            75,
+            false,
+            None,
+        );
+        let mut pip_cmd = Command::new(&uv);
+        pip_cmd
+            .arg("pip")
+            .arg("install")
+            .arg("--python")
+            .arg(&venv_py);
+        for pkg in MANAGED_BASE_PACKAGES {
+            pip_cmd.arg(pkg);
+        }
+        let pip_out = pip_cmd
+            .output()
+            .map_err(|e| fail("packages", format!("Failed to run `uv pip install`: {e}")))?;
+        if !pip_out.status.success() {
+            let stderr = String::from_utf8_lossy(&pip_out.stderr);
+            return Err(fail(
+                "packages",
+                format!("Package installation failed: {stderr}"),
+            ));
+        }
+
+        emit_managed_progress(&app, "verify", "Verifying built-in Python…", 95, false, None);
+        std::fs::write(&ready_marker, format!("{MANAGED_PYTHON_VERSION}\n")).map_err(|e| {
+            fail("verify", format!("Failed to write ready marker: {e}"))
+        })?;
+
+        let info = probe_python(&venv_py.to_string_lossy())
+            .map_err(|e| fail("verify", format!("Failed to verify built-in Python: {e}")))?;
+
+        {
+            let mut sel = selected_python_mutex().lock().map_err(|e| e.to_string())?;
+            *sel = Some(info.path.clone());
+        }
+        {
+            let mut guard = worker_mutex().lock().map_err(|e| e.to_string())?;
+            *guard = None;
+        }
+
+        emit_managed_progress(
+            &app,
+            "done",
+            "Built-in Python environment is ready.",
+            100,
+            true,
+            None,
+        );
+        Ok(info)
+    })
+    .await
 }
 
 fn get_python_exe_in_venv(venv_dir: &Path) -> Option<PathBuf> {
@@ -2149,38 +2477,199 @@ fn resolve_latex_binary(engine: &str) -> PathBuf {
     PathBuf::from(engine)
 }
 
+#[derive(Serialize)]
+struct LatexCleanResult {
+    removed: Vec<String>,
+    resolved_target: String,
+}
+
+fn resolve_latex_target(
+    target_path: &str,
+    base_dir: Option<&str>,
+) -> Result<(PathBuf, PathBuf, String), String> {
+    let raw_target = Path::new(target_path.trim());
+    let resolved = if raw_target.is_absolute() {
+        raw_target.to_path_buf()
+    } else if let Some(base) = base_dir {
+        Path::new(base).join(raw_target)
+    } else {
+        raw_target.to_path_buf()
+    };
+
+    if !resolved.is_file() {
+        return Err(format!(
+            "LaTeX target file not found: {}",
+            resolved.display()
+        ));
+    }
+
+    let work_dir = resolved
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let file_name = resolved
+        .file_name()
+        .ok_or_else(|| "Invalid LaTeX filename".to_string())?
+        .to_string_lossy()
+        .into_owned();
+
+    Ok((resolved, work_dir, file_name))
+}
+
+fn has_save_error_files(work_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(work_dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with("-SAVE-ERROR"))
+}
+
+fn resolve_latex_jobname(output_name: Option<&str>) -> Option<String> {
+    let trimmed = output_name.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_ext = if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".pdf") {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let clean_name = Path::new(without_ext)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean_trimmed = clean_name.trim();
+    if clean_trimmed.is_empty() {
+        None
+    } else {
+        Some(clean_trimmed.to_string())
+    }
+}
+
+/// Remove LaTeX/latexmk/biber auxiliary and stale error files in `work_dir` for `target_file`
+/// (or custom `output_name`), preserving `.tex`, `.bib`, and `.pdf` files.
+fn clean_latex_aux_files(work_dir: &Path, target_file: &Path, output_name: Option<&str>) -> Vec<String> {
+    let mut removed = Vec::new();
+    let stem = resolve_latex_jobname(output_name).unwrap_or_else(|| {
+        target_file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+
+    if !stem.is_empty() {
+        let aux_exts = [
+            "aux",
+            "bbl",
+            "bcf",
+            "blg",
+            "fdb_latexmk",
+            "fls",
+            "log",
+            "out",
+            "run.xml",
+            "synctex.gz",
+            "toc",
+            "lof",
+            "lot",
+            "nav",
+            "snm",
+            "vrb",
+        ];
+        for ext in aux_exts {
+            let candidate = work_dir.join(format!("{stem}.{ext}"));
+            if candidate.is_file() && std::fs::remove_file(&candidate).is_ok() {
+                if let Some(name) = candidate.file_name() {
+                    removed.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(work_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with("-SAVE-ERROR")
+                && entry.path().is_file()
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                removed.push(name);
+            }
+        }
+    }
+
+    removed
+}
+
+fn should_retry_latexmk_after_clean(work_dir: &Path, stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}");
+    if combined.contains("gave an error in previous invocation of latexmk") {
+        return true;
+    }
+    if has_save_error_files(work_dir) {
+        return true;
+    }
+    // Recover from truncated/corrupted .aux file (e.g. from an interrupted build)
+    combined.contains(".aux") && combined.contains("\n! ")
+}
+
+fn build_latex_command(
+    bin_path: &Path,
+    work_dir: &Path,
+    augmented_path: &str,
+    chosen_engine: &str,
+    file_name: &str,
+    jobname: Option<&str>,
+) -> Command {
+    let mut cmd = Command::new(bin_path);
+    cmd.current_dir(work_dir).env("PATH", augmented_path);
+
+    if chosen_engine == "latexmk" {
+        cmd.arg("-pdf")
+            .arg("-interaction=nonstopmode")
+            .arg("-halt-on-error")
+            .arg("-file-line-error");
+    } else {
+        cmd.arg("-interaction=nonstopmode")
+            .arg("-halt-on-error")
+            .arg("-file-line-error");
+    }
+    if let Some(name) = jobname {
+        cmd.arg(format!("-jobname={name}"));
+    }
+    cmd.arg(file_name);
+    cmd
+}
+
+#[tauri::command]
+async fn clean_latex(
+    target_path: String,
+    base_dir: Option<String>,
+    output_name: Option<String>,
+) -> Result<LatexCleanResult, String> {
+    blocking(move || {
+        let (resolved, work_dir, _) = resolve_latex_target(&target_path, base_dir.as_deref())?;
+        let removed = clean_latex_aux_files(&work_dir, &resolved, output_name.as_deref());
+        Ok(LatexCleanResult {
+            removed,
+            resolved_target: resolved.to_string_lossy().into_owned(),
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn build_latex(
     target_path: String,
     base_dir: Option<String>,
     engine: Option<String>,
+    output_name: Option<String>,
 ) -> Result<LatexBuildResult, String> {
     blocking(move || {
-        let raw_target = Path::new(target_path.trim());
-        let resolved = if raw_target.is_absolute() {
-            raw_target.to_path_buf()
-        } else if let Some(ref base) = base_dir {
-            Path::new(base).join(raw_target)
-        } else {
-            raw_target.to_path_buf()
-        };
-
-        if !resolved.is_file() {
-            return Err(format!(
-                "LaTeX target file not found: {}",
-                resolved.display()
-            ));
-        }
-
-        let work_dir = resolved
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let file_name = resolved
-            .file_name()
-            .ok_or_else(|| "Invalid LaTeX filename".to_string())?
-            .to_string_lossy()
-            .into_owned();
+        let (resolved, work_dir, file_name) =
+            resolve_latex_target(&target_path, base_dir.as_deref())?;
+        let custom_jobname = resolve_latex_jobname(output_name.as_deref());
 
         let chosen_engine = engine
             .as_deref()
@@ -2191,36 +2680,60 @@ async fn build_latex(
         let bin_path = resolve_latex_binary(chosen_engine);
         let current_path_env = std::env::var("PATH").unwrap_or_default();
         let augmented_path = format!(
-            "/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:{current_path_env}"
+            "/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:{current_path_env}"
         );
 
-        let mut cmd = Command::new(&bin_path);
-        cmd.current_dir(&work_dir).env("PATH", augmented_path);
-
-        if chosen_engine == "latexmk" {
-            cmd.arg("-pdf")
-                .arg("-interaction=nonstopmode")
-                .arg("-halt-on-error")
-                .arg("-file-line-error")
-                .arg(&file_name);
-        } else {
-            cmd.arg("-interaction=nonstopmode")
-                .arg("-halt-on-error")
-                .arg("-file-line-error")
-                .arg(&file_name);
-        }
-
-        let output = cmd.output().map_err(|e| {
+        let mut output = build_latex_command(
+            &bin_path,
+            &work_dir,
+            &augmented_path,
+            chosen_engine,
+            &file_name,
+            custom_jobname.as_deref(),
+        )
+        .output()
+        .map_err(|e| {
             format!(
                 "Failed to run '{chosen_engine}' ({}): {e}. Make sure MacTeX / TeX Live is installed.",
                 bin_path.display()
             )
         })?;
 
+        let mut auto_cleaned_note = String::new();
+        if chosen_engine == "latexmk" && !output.status.success() {
+            let stdout_initial = String::from_utf8_lossy(&output.stdout);
+            let stderr_initial = String::from_utf8_lossy(&output.stderr);
+            if should_retry_latexmk_after_clean(&work_dir, &stdout_initial, &stderr_initial) {
+                let removed = clean_latex_aux_files(&work_dir, &resolved, custom_jobname.as_deref());
+                auto_cleaned_note = format!(
+                    "[{chosen_engine}] Detected stale/corrupted auxiliary files (removed {} file(s)); retried clean build.\n",
+                    removed.len()
+                );
+                output = build_latex_command(
+                    &bin_path,
+                    &work_dir,
+                    &augmented_path,
+                    chosen_engine,
+                    &file_name,
+                    custom_jobname.as_deref(),
+                )
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "Failed to run '{chosen_engine}' ({}): {e}. Make sure MacTeX / TeX Live is installed.",
+                        bin_path.display()
+                    )
+                })?;
+            }
+        }
+
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let success = output.status.success();
-        let pdf_candidate = resolved.with_extension("pdf");
+        let pdf_candidate = match custom_jobname {
+            Some(ref job) => work_dir.join(format!("{job}.pdf")),
+            None => resolved.with_extension("pdf"),
+        };
         let pdf_path = if pdf_candidate.is_file() {
             Some(pdf_candidate.to_string_lossy().into_owned())
         } else {
@@ -2228,7 +2741,7 @@ async fn build_latex(
         };
 
         let mut log = format!(
-            "[{chosen_engine}] Target: {}\n",
+            "[{chosen_engine}] Target: {}\n{auto_cleaned_note}",
             resolved.display()
         );
         if !stdout.trim().is_empty() {
@@ -2510,6 +3023,480 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttResult {
+    pub transcript: String,
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttStatus {
+    pub available: bool,
+    pub engine: Option<String>,
+    pub model_path: Option<String>,
+    pub ffmpeg_available: bool,
+    pub reason: Option<String>,
+}
+
+fn build_whisper_prompt_hint(dictionary_terms: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for term in dictionary_terms {
+        let trimmed = term.trim();
+        if !trimmed.is_empty() && !unique.contains(&trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    let mut joined = String::new();
+    for term in unique {
+        if !joined.is_empty() {
+            if joined.len() + 2 + term.len() > 480 {
+                break;
+            }
+            joined.push_str(", ");
+        } else if term.len() > 480 {
+            break;
+        }
+        joined.push_str(term);
+    }
+    joined
+}
+
+fn extension_for_mime(mime_type: &str) -> &'static str {
+    let lower = mime_type.to_lowercase();
+    if lower.contains("wav") {
+        "wav"
+    } else if lower.contains("mp4") || lower.contains("m4a") || lower.contains("aac") {
+        "m4a"
+    } else if lower.contains("ogg") {
+        "ogg"
+    } else {
+        "webm"
+    }
+}
+
+fn find_whisper_model_path(explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let pb = PathBuf::from(trimmed);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+    if let Ok(env_model) = std::env::var("PHYSPY_WHISPER_MODEL") {
+        let pb = PathBuf::from(env_model.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let models_dir = PathBuf::from(home).join(".physpy").join("models");
+        if let Ok(entries) = std::fs::read_dir(&models_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        if name.starts_with("ggml-") && name.ends_with(".bin") {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_executable_in_path(candidates: &[&str]) -> Option<String> {
+    for bin in candidates {
+        let check = Command::new(bin)
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if check.is_ok() {
+            return Some((*bin).to_string());
+        }
+    }
+    None
+}
+
+struct TempPathGuard(Vec<PathBuf>);
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn physpy_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".physpy"))
+}
+
+fn physpy_whisper_venv_dir() -> Option<PathBuf> {
+    physpy_home_dir().map(|d| d.join("whisper-venv"))
+}
+
+fn physpy_whisper_models_dir() -> Option<PathBuf> {
+    physpy_home_dir().map(|d| d.join("whisper-models"))
+}
+
+fn physpy_whisper_venv_python() -> Option<PathBuf> {
+    let venv = physpy_whisper_venv_dir()?;
+    #[cfg(target_os = "windows")]
+    let py = venv.join("Scripts").join("python.exe");
+    #[cfg(not(target_os = "windows"))]
+    let py = venv.join("bin").join("python");
+    if py.is_file() {
+        Some(py)
+    } else {
+        None
+    }
+}
+
+fn check_faster_whisper_installed(py: &Path) -> bool {
+    Command::new(py)
+        .args(["-c", "import faster_whisper"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn check_local_stt_status(whisper_model_path: Option<String>) -> LocalSttStatus {
+    let model_path = find_whisper_model_path(whisper_model_path.as_deref());
+    let whisper_cpp_bin = find_executable_in_path(&["whisper-cli", "whisper-cpp", "main"]);
+    let ffmpeg_available = find_executable_in_path(&["ffmpeg"]).is_some();
+
+    if let (Some(bin), Some(model)) = (&whisper_cpp_bin, &model_path) {
+        if ffmpeg_available {
+            return LocalSttStatus {
+                available: true,
+                engine: Some(format!("whisper.cpp ({bin})")),
+                model_path: Some(model.to_string_lossy().into_owned()),
+                ffmpeg_available: true,
+                reason: None,
+            };
+        }
+        return LocalSttStatus {
+            available: false,
+            engine: Some(format!("whisper.cpp ({bin})")),
+            model_path: Some(model.to_string_lossy().into_owned()),
+            ffmpeg_available: false,
+            reason: Some("ffmpeg not found in PATH (needed to convert audio for whisper.cpp).".to_string()),
+        };
+    }
+
+    if let Some(venv_py) = physpy_whisper_venv_python() {
+        if check_faster_whisper_installed(&venv_py) {
+            return LocalSttStatus {
+                available: true,
+                engine: Some("faster-whisper (local)".to_string()),
+                model_path: physpy_whisper_models_dir().map(|p| p.to_string_lossy().into_owned()),
+                ffmpeg_available,
+                reason: None,
+            };
+        }
+    }
+
+    if let Some(py_bin) = find_executable_in_path(&["whisper"]) {
+        return LocalSttStatus {
+            available: true,
+            engine: Some(py_bin),
+            model_path: model_path.map(|p| p.to_string_lossy().into_owned()),
+            ffmpeg_available,
+            reason: None,
+        };
+    }
+
+    let reason = if whisper_cpp_bin.is_some() && model_path.is_none() {
+        "whisper.cpp found, but no ggml-*.bin model in ~/.physpy/models/ or voice_whisper_model."
+    } else if model_path.is_some() && whisper_cpp_bin.is_none() {
+        "Whisper model found, but whisper-cli / whisper is not in PATH."
+    } else {
+        "Local Whisper is not installed yet."
+    };
+
+    LocalSttStatus {
+        available: false,
+        engine: None,
+        model_path: model_path.map(|p| p.to_string_lossy().into_owned()),
+        ffmpeg_available,
+        reason: Some(reason.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn install_local_stt(model_size: Option<String>) -> Result<LocalSttStatus, String> {
+    blocking(move || {
+        let size = match model_size.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+            Some("tiny") => "tiny",
+            Some("small") => "small",
+            _ => "base",
+        };
+
+        let venv_dir = physpy_whisper_venv_dir()
+            .ok_or_else(|| "Could not determine user home directory.".to_string())?;
+        let models_dir = physpy_whisper_models_dir()
+            .ok_or_else(|| "Could not determine models directory.".to_string())?;
+        std::fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("Failed to create models directory: {e}"))?;
+
+        let uv_bin = find_executable_in_path(&["uv"]);
+
+        if physpy_whisper_venv_python().is_none() {
+            if let Some(uv) = &uv_bin {
+                let out = Command::new(uv)
+                    .args(["venv", venv_dir.to_string_lossy().as_ref()])
+                    .output()
+                    .map_err(|e| format!("Failed to create Whisper venv with uv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to create Whisper venv: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            } else {
+                let py_sys = find_executable_in_path(&["python3", "python"])
+                    .ok_or_else(|| "Neither uv nor python3 was found in PATH to install local Whisper.".to_string())?;
+                let out = Command::new(&py_sys)
+                    .args(["-m", "venv", venv_dir.to_string_lossy().as_ref()])
+                    .output()
+                    .map_err(|e| format!("Failed to create Whisper venv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to create Whisper venv: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+        }
+
+        let venv_py = physpy_whisper_venv_python()
+            .ok_or_else(|| "Whisper virtualenv Python binary was not created.".to_string())?;
+
+        if !check_faster_whisper_installed(&venv_py) {
+            if let Some(uv) = &uv_bin {
+                let out = Command::new(uv)
+                    .args([
+                        "pip",
+                        "install",
+                        "--python",
+                        venv_py.to_string_lossy().as_ref(),
+                        "faster-whisper",
+                    ])
+                    .output()
+                    .map_err(|e| format!("Failed to install faster-whisper with uv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to install faster-whisper: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            } else {
+                let out = Command::new(&venv_py)
+                    .args(["-m", "pip", "install", "--upgrade", "faster-whisper"])
+                    .output()
+                    .map_err(|e| format!("Failed to install faster-whisper with pip: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to install faster-whisper: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+        }
+
+        let warmup_script = "import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8', download_root=sys.argv[2])";
+        let warm_out = Command::new(&venv_py)
+            .args(["-c", warmup_script, size, models_dir.to_string_lossy().as_ref()])
+            .output()
+            .map_err(|e| format!("Failed to download Whisper '{size}' model: {e}"))?;
+        if !warm_out.status.success() {
+            return Err(format!(
+                "Failed to download Whisper '{size}' model: {}",
+                String::from_utf8_lossy(&warm_out.stderr).trim()
+            ));
+        }
+
+        Ok(check_local_stt_status(None))
+    })
+    .await
+}
+
+#[tauri::command]
+fn transcribe_audio_local(
+    audio_bytes: Vec<u8>,
+    mime_type: String,
+    dictionary_terms: Vec<String>,
+    whisper_model_path: Option<String>,
+) -> Result<LocalSttResult, String> {
+    if audio_bytes.is_empty() {
+        return Err("EMPTY_AUDIO: No audio data captured.".to_string());
+    }
+    const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+    if audio_bytes.len() > MAX_AUDIO_BYTES {
+        return Err("AUDIO_TOO_LARGE: Recording exceeds 25 MB limit.".to_string());
+    }
+
+    let unique_id = format!(
+        "physpy_ptt_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let ext = extension_for_mime(&mime_type);
+    let tmp_dir = std::env::temp_dir();
+    let raw_path = tmp_dir.join(format!("{unique_id}.{ext}"));
+    let wav_path = tmp_dir.join(format!("{unique_id}.wav"));
+    let _cleanup = TempPathGuard(vec![raw_path.clone(), wav_path.clone()]);
+
+    std::fs::write(&raw_path, &audio_bytes)
+        .map_err(|e| format!("Failed to write temporary audio file: {e}"))?;
+
+    let prompt_hint = build_whisper_prompt_hint(&dictionary_terms);
+
+    // 1. Try whisper.cpp CLI if a model file is available
+    if let Some(model_path) = find_whisper_model_path(whisper_model_path.as_deref()) {
+        if let Some(whisper_bin) = find_executable_in_path(&["whisper-cli", "whisper-cpp", "main"]) {
+            let input_for_whisper = if ext == "wav" {
+                raw_path.clone()
+            } else {
+                let ffmpeg_status = Command::new("ffmpeg")
+                    .args([
+                        "-y",
+                        "-i",
+                        raw_path.to_string_lossy().as_ref(),
+                        "-ar",
+                        "16000",
+                        "-ac",
+                        "1",
+                        "-c:a",
+                        "pcm_s16le",
+                        wav_path.to_string_lossy().as_ref(),
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                match ffmpeg_status {
+                    Ok(st) if st.success() && wav_path.is_file() => wav_path.clone(),
+                    _ => {
+                        return Err(
+                            "LOCAL_STT_FFMPEG_MISSING: ffmpeg is required to convert recorded audio for whisper.cpp."
+                                .to_string(),
+                        )
+                    }
+                }
+            };
+
+            let mut cmd = Command::new(&whisper_bin);
+            cmd.args([
+                "-m",
+                model_path.to_string_lossy().as_ref(),
+                "-f",
+                input_for_whisper.to_string_lossy().as_ref(),
+                "-nt",
+                "--no-prints",
+            ]);
+            if !prompt_hint.is_empty() {
+                cmd.args(["--prompt", &prompt_hint]);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| format!("Failed to run {whisper_bin}: {e}"))?;
+            if out.status.success() {
+                let transcript = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !transcript.is_empty() {
+                    return Ok(LocalSttResult {
+                        transcript,
+                        engine: format!("whisper.cpp ({whisper_bin})"),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Try faster-whisper in ~/.physpy/whisper-venv (cross-platform, no ffmpeg required)
+    if let Some(venv_py) = physpy_whisper_venv_python() {
+        if check_faster_whisper_installed(&venv_py) {
+            let models_dir = physpy_whisper_models_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let fw_script = [
+                "import sys",
+                "from faster_whisper import WhisperModel",
+                "model = WhisperModel('base', device='cpu', compute_type='int8', download_root=sys.argv[2] or None)",
+                "segs, _ = model.transcribe(sys.argv[1], initial_prompt=sys.argv[3] or None, vad_filter=True)",
+                "print(' '.join(s.text.strip() for s in segs).strip())",
+            ]
+            .join("\n");
+            let out = Command::new(&venv_py)
+                .args([
+                    "-c",
+                    &fw_script,
+                    raw_path.to_string_lossy().as_ref(),
+                    &models_dir,
+                    &prompt_hint,
+                ])
+                .output()
+                .map_err(|e| format!("Failed to run faster-whisper: {e}"))?;
+            if out.status.success() {
+                let transcript = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !transcript.is_empty() {
+                    return Ok(LocalSttResult {
+                        transcript,
+                        engine: "faster-whisper (local)".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: OpenAI Whisper CLI (`whisper`) if installed in PATH
+    if let Some(whisper_py_bin) = find_executable_in_path(&["whisper"]) {
+        let mut cmd = Command::new(&whisper_py_bin);
+        cmd.args([
+            raw_path.to_string_lossy().as_ref(),
+            "--output_format",
+            "txt",
+            "--output_dir",
+            tmp_dir.to_string_lossy().as_ref(),
+            "--fp16",
+            "False",
+        ]);
+        if !prompt_hint.is_empty() {
+            cmd.args(["--initial_prompt", &prompt_hint]);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to run whisper CLI: {e}"))?;
+        if out.status.success() {
+            let txt_path = tmp_dir.join(format!("{unique_id}.txt"));
+            let transcript = std::fs::read_to_string(&txt_path)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&out.stdout).to_string())
+                .trim()
+                .to_string();
+            let _ = std::fs::remove_file(&txt_path);
+            if !transcript.is_empty() {
+                return Ok(LocalSttResult {
+                    transcript,
+                    engine: "whisper-cli".to_string(),
+                });
+            }
+        }
+    }
+
+    Err("LOCAL_STT_UNAVAILABLE: No local Whisper binary/model found. Configure a local whisper.cpp model (~/.physpy/models/ggml-*.bin) or enable Cloud STT fallback.".to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2710,6 +3697,9 @@ pub fn run() {
             ai_assist,
             ai_chat,
             list_ai_models,
+            check_local_stt_status,
+            install_local_stt,
+            transcribe_audio_local,
             read_file,
             read_binary_file,
             write_file,
@@ -2728,11 +3718,14 @@ pub fn run() {
             set_python_interpreter,
             get_file_interpreter,
             set_file_interpreter,
+            check_managed_python_status,
+            setup_managed_python,
             create_venv,
             install_requirements,
             resolve_venv,
             compute_relative_path,
-            build_latex
+            build_latex,
+            clean_latex
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -2990,5 +3983,44 @@ ai:
         assert_eq!(scope_saved.effective.tab_size, 8);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_whisper_prompt_hint_dedup_and_cap() {
+        let terms = vec![
+            "g".to_string(),
+            "rho".to_string(),
+            "g".to_string(),
+            "   ".to_string(),
+            "delta_x".to_string(),
+        ];
+        assert_eq!(build_whisper_prompt_hint(&terms), "g, rho, delta_x");
+        assert_eq!(extension_for_mime("audio/webm;codecs=opus"), "webm");
+        assert_eq!(extension_for_mime("audio/mp4"), "m4a");
+        assert_eq!(extension_for_mime("audio/wav"), "wav");
+    }
+
+    #[test]
+    fn test_transcribe_audio_local_rejects_empty_audio() {
+        let err = transcribe_audio_local(vec![], "audio/webm".to_string(), vec![], None).unwrap_err();
+        assert!(err.starts_with("EMPTY_AUDIO:"));
+    }
+
+    #[test]
+    fn test_check_local_stt_status_returns_valid_struct() {
+        let status = check_local_stt_status(Some("/nonexistent/ggml-missing.bin".to_string()));
+        if !status.available {
+            assert!(status.reason.is_some());
+        }
+    }
+
+    #[test]
+    fn test_managed_python_paths_and_uv_sidecar() {
+        let runtime_dir = managed_runtime_dir().expect("home dir should exist");
+        assert!(runtime_dir.ends_with(".physpy/runtime") || runtime_dir.ends_with(".physpy\\runtime"));
+        let venv_dir = managed_venv_dir().unwrap();
+        assert_eq!(venv_dir, runtime_dir.join(".venv"));
+        let uv = find_uv_exe();
+        assert!(uv.is_some(), "uv sidecar or system uv should be found");
     }
 }

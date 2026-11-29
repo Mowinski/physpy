@@ -1,6 +1,6 @@
 /** Thin wrapper around Tauri commands (see src-tauri/src/lib.rs). */
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
 export interface RunOutput {
@@ -114,6 +114,21 @@ export interface PythonListResponse {
   interpreters: PythonInterpreterInfo[];
 }
 
+export interface ManagedPythonStatus {
+  ready: boolean;
+  venv_path: string;
+  python_path: string | null;
+  uv_available: boolean;
+}
+
+export interface ManagedPythonProgress {
+  step: string;
+  message: string;
+  progress: number;
+  done: boolean;
+  error: string | null;
+}
+
 export interface InstallResult {
   success: boolean;
   log: string;
@@ -125,6 +140,11 @@ export interface LatexBuildResult {
   code: number | null;
   log: string;
   pdf_path: string | null;
+  resolved_target: string;
+}
+
+export interface LatexCleanResult {
+  removed: string[];
   resolved_target: string;
 }
 
@@ -140,6 +160,7 @@ export interface AiAssistResult {
 export interface AiChatMessage {
   role: "user" | "assistant";
   content: string;
+  attachedFiles?: string[];
   input_tokens?: number | null;
   output_tokens?: number | null;
   model?: string;
@@ -336,10 +357,17 @@ export const aiAssist = (params: {
   workspaceDir: string | null;
 }) => invoke<AiAssistResult>("ai_assist", params);
 
+export interface AiChatContextFile {
+  path: string;
+  content: string;
+  editable?: boolean;
+}
+
 export const aiChat = (params: {
   messages: { role: string; content: string }[];
   notebookSource: string;
   exports: Record<string, string>;
+  contextFiles?: AiChatContextFile[];
   workspaceDir: string | null;
 }) => invoke<AiChatResult>("ai_chat", params);
 
@@ -390,6 +418,19 @@ export const getFileInterpreter = (filePath: string, activate = true) =>
 export const setFileInterpreter = (filePath: string, pythonPath: string | null) =>
   invoke<PythonInterpreterInfo | null>("set_file_interpreter", { filePath, pythonPath });
 
+export const checkManagedPythonStatus = () =>
+  invoke<ManagedPythonStatus>("check_managed_python_status");
+
+export const setupManagedPython = (reset = false) =>
+  invoke<PythonInterpreterInfo>("setup_managed_python", { reset });
+
+export const onManagedPythonProgress = async (
+  cb: (p: ManagedPythonProgress) => void,
+): Promise<UnlistenFn> => {
+  if (!inTauri) return () => {};
+  return listen<ManagedPythonProgress>("managed-python-progress", (e) => cb(e.payload));
+};
+
 export async function pickPythonBinary(defaultDir: string | null = null): Promise<string | null> {
   try {
     const picked = await invoke<string | null>("pick_file_with_hidden", { defaultDir });
@@ -410,6 +451,39 @@ export async function pickFolder(defaultDir: string | null = null): Promise<stri
   }
   const dir = await open({ multiple: false, directory: true, defaultPath: defaultDir ?? undefined });
   return typeof dir === "string" ? dir : null;
+}
+
+export async function pickContextFiles(): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: false,
+    filters: [
+      {
+        name: "Text, Code, LaTeX & Data Files",
+        extensions: [
+          "ppy",
+          "py",
+          "ipynb",
+          "tex",
+          "bib",
+          "sty",
+          "cls",
+          "csv",
+          "tsv",
+          "md",
+          "txt",
+          "json",
+          "toml",
+          "yaml",
+          "yml",
+        ],
+      },
+    ],
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  if (typeof picked === "string") return [picked];
+  return [];
 }
 
 export async function openFile(): Promise<{ path: string; contents: string } | null> {
@@ -540,11 +614,24 @@ export const buildLatex = (
   targetPath: string,
   baseDir?: string | null,
   engine?: string,
+  outputName?: string | null,
 ) =>
   invoke<LatexBuildResult>("build_latex", {
     targetPath,
     baseDir: baseDir ?? null,
     engine: engine ?? "pdflatex",
+    outputName: outputName?.trim() || null,
+  });
+
+export const cleanLatex = (
+  targetPath: string,
+  baseDir?: string | null,
+  outputName?: string | null,
+) =>
+  invoke<LatexCleanResult>("clean_latex", {
+    targetPath,
+    baseDir: baseDir ?? null,
+    outputName: outputName?.trim() || null,
   });
 
 export async function pickLatexTargetFile(defaultDir?: string | null): Promise<string | null> {
@@ -557,6 +644,60 @@ export async function pickLatexTargetFile(defaultDir?: string | null): Promise<s
   return typeof picked === "string" ? picked : null;
 }
 
+
+export interface LocalSttResult {
+  transcript: string;
+  engine: string;
+}
+
+export interface LocalSttStatus {
+  available: boolean;
+  engine: string | null;
+  model_path: string | null;
+  ffmpeg_available: boolean;
+  reason: string | null;
+}
+
+export async function checkLocalSttStatus(whisperModelPath?: string): Promise<LocalSttStatus> {
+  if (!inTauri) {
+    return {
+      available: false,
+      engine: null,
+      model_path: null,
+      ffmpeg_available: false,
+      reason: "Browser mode (local Whisper requires desktop Tauri runtime).",
+    };
+  }
+  return invoke<LocalSttStatus>("check_local_stt_status", {
+    whisperModelPath: whisperModelPath ?? null,
+  });
+}
+
+export async function installLocalStt(modelSize: "tiny" | "base" | "small" = "base"): Promise<LocalSttStatus> {
+  if (!inTauri) {
+    throw new Error("Local Whisper installation requires the desktop Tauri runtime.");
+  }
+  return invoke<LocalSttStatus>("install_local_stt", {
+    modelSize,
+  });
+}
+
+export async function transcribeAudioLocal(params: {
+  audioBytes: Uint8Array;
+  mimeType: string;
+  dictionaryTerms: string[];
+  whisperModelPath?: string;
+}): Promise<LocalSttResult> {
+  if (!inTauri) {
+    throw new Error("LOCAL_STT_UNAVAILABLE: Local STT requires the desktop Tauri runtime.");
+  }
+  return invoke<LocalSttResult>("transcribe_audio_local", {
+    audioBytes: Array.from(params.audioBytes),
+    mimeType: params.mimeType,
+    dictionaryTerms: params.dictionaryTerms,
+    whisperModelPath: params.whisperModelPath ?? null,
+  });
+}
 
 export async function openExternalUrl(url: string): Promise<void> {
   if (inTauri) {

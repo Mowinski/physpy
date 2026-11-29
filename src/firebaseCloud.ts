@@ -144,6 +144,27 @@ async function parseErrorResponse(res: Response): Promise<string> {
   }
 }
 
+async function cloudFetch(endpoint: string, init: RequestInit): Promise<Response> {
+  const baseUrl = getFunctionsBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      "PhysPy Cloud Functions URL is not configured (missing VITE_FIREBASE_PROJECT_ID / VITE_FIREBASE_FUNCTIONS_URL).",
+    );
+  }
+  const url = `${baseUrl}/${endpoint}`;
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (/load failed|failed to fetch|networkerror|network request failed/i.test(raw)) {
+      throw new Error(
+        `Cannot reach PhysPy Cloud (${endpoint} at ${url}): ${raw}. Check your internet connection or ensure the Cloud Function is deployed.`,
+      );
+    }
+    throw err instanceof Error ? err : new Error(raw);
+  }
+}
+
 export async function publishHtmlReport(
   payload: PublishReportRequest,
 ): Promise<PublishReportResponse> {
@@ -253,10 +274,17 @@ export async function callCloudAiAssist(
   return (await res.json()) as CloudAiAssistResult;
 }
 
+export interface CloudAiChatContextFile {
+  path: string;
+  content: string;
+  editable?: boolean;
+}
+
 export interface CloudAiChatParams {
   messages: { role: string; content: string }[];
   notebookSource: string;
   exports: Record<string, string>;
+  contextFiles?: CloudAiChatContextFile[];
   extraSystemPrompt?: string;
   model?: string;
 }
@@ -285,4 +313,44 @@ export async function callCloudAiChat(
     throw new Error(await parseErrorResponse(res));
   }
   return (await res.json()) as CloudAiChatResult;
+}
+
+export type VoiceTargetCell = "new_cell" | "current_cell";
+
+export interface CloudVoiceRefineParams {
+  transcript?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  dictionaryTerms: string[];
+  hasActiveCell: boolean;
+  activeCellPreview?: string;
+}
+
+export interface CloudVoiceRefineResult {
+  transcript: string;
+  refinedPrompt: string;
+  target: VoiceTargetCell;
+  useContext: boolean;
+  model?: string;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  total_tokens?: number | null;
+}
+
+export async function callCloudVoiceRefine(
+  params: CloudVoiceRefineParams,
+): Promise<CloudVoiceRefineResult> {
+  const token = await getRequiredIdToken();
+  const res = await cloudFetch("cloudVoiceRefine", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+  return (await res.json()) as CloudVoiceRefineResult;
 }

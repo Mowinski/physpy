@@ -24,6 +24,7 @@
           🐍 <span id="interpreter-label">Python</span>
         </button>
         <button id="btn-python" type="button" title="Toggle generated Python preview (Cmd+P)">Code<kbd>⌘P</kbd></button>
+        <button id="btn-voice-ptt" type="button" class="voice-ptt-btn" title="Push-to-Talk: Hold button or Alt+Space to dictate (max 60s)" aria-pressed="false">🎙️ Hold to Speak<kbd>⌥Space</kbd></button>
         <button id="btn-ai-chat" type="button" title="Toggle AI Chat sidebar (Shift+Cmd+K)" aria-expanded="false">✨ AI Chat<kbd>⇧⌘K</kbd></button>
       </div>
       <div id="main">
@@ -54,7 +55,7 @@
           </div>
           <div id="global-find-bar" class="global-find-bar" hidden>
             <div class="global-find-row">
-              <input id="global-find-input" type="text" placeholder="Find across all cells…" autocomplete="off" spellcheck="false" />
+              <input id="global-find-input" type="text" placeholder="Find..." autocomplete="off" spellcheck="false" />
               <button id="btn-find-case" type="button" class="find-toggle-btn" title="Match Case">Aa</button>
               <span id="global-find-status" class="global-find-status">0 / 0</span>
               <button id="btn-find-prev" type="button" title="Previous match (Shift+Enter)">↑</button>
@@ -77,6 +78,33 @@
               </div>
             </div>
             <div id="pinned-plots-grid" class="pinned-plots-grid"></div>
+          </div>
+          <div id="voice-ptt-bar" class="voice-ptt-bar" hidden>
+            <div class="voice-ptt-status-row">
+              <span id="voice-ptt-indicator" class="voice-ptt-indicator"></span>
+              <span id="voice-ptt-status-text" class="voice-ptt-status-text">Ready</span>
+              <span id="voice-ptt-meta" class="voice-ptt-meta"></span>
+              <button id="btn-voice-close" type="button" class="voice-ptt-close" title="Close (Esc)">✕</button>
+            </div>
+            <div id="voice-ptt-preview-row" class="voice-ptt-preview-row" hidden>
+              <textarea
+                id="voice-ptt-prompt"
+                class="voice-ptt-prompt"
+                rows="2"
+                placeholder="Refined prompt (press Enter to generate code)…"
+              ></textarea>
+              <div class="voice-ptt-controls">
+                <div class="voice-ptt-target-group" role="group" aria-label="Target cell">
+                  <button id="btn-voice-target-new" type="button" class="voice-target-btn active">Nowa komórka</button>
+                  <button id="btn-voice-target-current" type="button" class="voice-target-btn">Obecna komórka</button>
+                </div>
+                <label class="voice-ptt-ctx-label" title="Include active cell and exported variables in Stage 2">
+                  <input id="voice-ptt-context" type="checkbox" checked />
+                  <span>Z kontekstem</span>
+                </label>
+                <button id="btn-voice-run" type="button" class="primary">Generate ↵</button>
+              </div>
+            </div>
           </div>
           <div id="notebook"></div>
           <div id="settings-view" hidden>
@@ -319,6 +347,40 @@
                       placeholder="Optional, e.g. Answer in Polish and prefer SI units"
                     />
                   </div>
+                  <div class="settings-field">
+                    <label for="cfg-voice-stt-engine">Voice STT Engine (<code>voice_stt_engine</code>)</label>
+                    <select id="cfg-voice-stt-engine" class="settings-select">
+                      <option value="auto">Auto (Local Whisper → Cloud Fallback)</option>
+                      <option value="local">Local STT (whisper.cpp / whisper)</option>
+                      <option value="cloud">Cloud STT (PhysPy Cloud Gemini)</option>
+                    </select>
+                  </div>
+                  <div class="settings-field">
+                    <label class="checkbox-label">
+                      <input id="cfg-voice-cloud-fallback" type="checkbox" checked />
+                      <span>Allow Cloud STT fallback when local STT is unavailable (<code>voice_cloud_fallback</code>)</span>
+                    </label>
+                  </div>
+                  <div class="settings-field">
+                    <label for="cfg-voice-whisper-model">Local Whisper Model Path (<code>voice_whisper_model</code>)</label>
+                    <div class="dialog-input-group">
+                      <input
+                        id="cfg-voice-whisper-model"
+                        type="text"
+                        placeholder="~/.physpy/models/ggml-base.bin (optional)"
+                      />
+                      <button id="btn-cfg-voice-check-stt" type="button" title="Check if local Whisper is installed">↻ Check</button>
+                    </div>
+                    <div class="dialog-input-group" style="margin-top: 6px;">
+                      <select id="cfg-voice-whisper-size" class="settings-select" title="Whisper model size to install">
+                        <option value="tiny">tiny (~75 MB, fastest)</option>
+                        <option value="base" selected>base (~142 MB, recommended)</option>
+                        <option value="small">small (~466 MB, higher accuracy)</option>
+                      </select>
+                      <button id="btn-cfg-voice-install-stt" type="button" class="primary" title="Install local faster-whisper + model into ~/.physpy/whisper-venv">⬇ Install Local Whisper</button>
+                    </div>
+                    <span id="cfg-voice-stt-status" class="voice-stt-status-hint">Checking local Whisper…</span>
+                  </div>
                 </div>
 
                 <div class="settings-card settings-card-wide">
@@ -461,12 +523,24 @@
           <div id="ai-chat-sessions-bar" class="ai-chat-sessions-bar" role="tablist" aria-label="AI Chat Sessions"></div>
           <div id="ai-chat-messages" class="ai-chat-messages"></div>
           <div class="ai-chat-composer">
+            <div id="ai-chat-attachments" class="ai-chat-attachments" hidden></div>
             <div class="ai-chat-composer-opts">
               <label class="ai-chat-ctx-toggle" title="Include current notebook cells and exported variables in the conversation context">
                 <input id="ai-chat-include-ctx" type="checkbox" checked />
-                <span>Include notebook context</span>
+                <span>Notebook context</span>
               </label>
+              <button id="btn-ai-chat-attach" type="button" class="ai-chat-attach-btn" title="Select files from open tabs or workspace to include in AI context (and allow AI edits)">
+                📎 Files
+              </button>
               <span id="ai-chat-token-est" class="ai-chat-token-est">~0 tok</span>
+            </div>
+            <div id="ai-chat-file-picker" class="ai-chat-file-picker" hidden>
+              <div class="ai-chat-file-picker-head">
+                <input id="ai-chat-file-filter" type="text" class="ai-chat-file-filter" placeholder="Filter open tabs &amp; workspace files…" />
+                <button id="btn-ai-chat-browse" type="button" class="ai-chat-top-btn" title="Browse file from disk…">Browse…</button>
+                <button id="btn-ai-chat-close-picker" type="button" class="sidebar-icon-btn" title="Close file picker">✕</button>
+              </div>
+              <div id="ai-chat-file-picker-list" class="ai-chat-file-picker-list"></div>
             </div>
             <textarea
               id="ai-chat-input"
@@ -476,6 +550,7 @@
             ></textarea>
             <div class="ai-chat-composer-footer">
               <span id="ai-chat-status" class="ai-chat-status"></span>
+              <button id="btn-ai-chat-voice" type="button" class="ai-chat-voice-btn" title="Hold to Speak (Push-to-Talk into chat)">🎙️</button>
               <button id="btn-ai-chat-send" type="button" class="primary ai-chat-send-btn">Send ↵</button>
             </div>
           </div>
@@ -518,11 +593,31 @@
         </div>
         <p id="python-dialog-error" class="dialog-error" hidden></p>
         <div class="dialog-footer">
+          <button id="btn-reset-managed-python" type="button" title="Download and recreate the built-in Python 3.12 environment in ~/.physpy/runtime/.venv">Repair / Reset Built-in Python</button>
           <button id="btn-unbind-file-python" type="button" hidden title="Remove per-file interpreter binding from ~/.physpy/file_interpreters.json">Unbind File</button>
           <button type="submit" value="cancel">Cancel</button>
           <button type="submit" value="apply" class="primary">Use Interpreter</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="python-setup-dialog" aria-labelledby="python-setup-title">
+      <div class="python-setup-body">
+        <h2 id="python-setup-title">Setting up Built-in Python</h2>
+        <p class="dialog-hint">
+          Preparing an isolated Python 3.12 environment in <code>~/.physpy/runtime/.venv</code> with
+          <code>numpy</code>, <code>matplotlib</code>, <code>pint</code>, and <code>black</code>.
+        </p>
+        <div class="python-setup-progress-wrap">
+          <div id="python-setup-progress-bar" class="python-setup-progress-bar"></div>
+        </div>
+        <p id="python-setup-status" class="python-setup-status">Initializing…</p>
+        <p id="python-setup-error" class="dialog-error" hidden></p>
+        <div class="dialog-footer">
+          <button id="btn-python-setup-close" type="button" hidden>Close</button>
+          <button id="btn-python-setup-retry" type="button" class="primary" hidden>Retry</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="ipynb-dialog" closedby="any" aria-labelledby="ipynb-dialog-title">

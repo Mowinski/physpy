@@ -22,3 +22,6 @@ functions/lib/
 .env
 .env.local
 .env.*.local
+
+# Tauri sidecar binaries (downloaded at build time)
+src-tauri/binaries/uv-*

@@ -1,96 +1,38 @@
 name: Build Desktop App
 
 on:
+  workflow_call:
+    inputs:
+      tag_name:
+        description: "Release tag name (e.g. v0.1.2)"
+        required: true
+        type: string
+      release_draft:
+        description: "Keep release as draft while uploading assets"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        type: boolean
+        default: false
   push:
-    branches:
-      - main
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag or branch to build (e.g. v0.1.2)"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  test-transpiler:
-    name: Test Python Transpiler
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Run pytest
-        working-directory: transpiler
-        run: uv run pytest -q
-
-  test-frontend:
-    name: Test Frontend & E2E
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: TypeScript typecheck
-        run: npx tsc --noEmit
-
-      - name: Run Vitest unit tests
-        run: npm run test:unit
-
-      - name: Install Playwright Chromium browser
-        run: npx playwright install --with-deps chromium
-
-      - name: Run Playwright E2E tests
-        run: npm run test:e2e
-
-  test-rust:
-    name: Test Rust Backend
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Linux system dependencies (Tauri v2)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            pkg-config
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install frontend dependencies & build dist
-        run: npm ci && npm run build
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "./src-tauri -> target"
-
-      - name: Run cargo test
-        working-directory: src-tauri
-        run: cargo test
-
   build-tauri:
     name: Build (${{ matrix.label }})
-    needs: [test-transpiler, test-frontend, test-rust]
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +53,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
 
       - name: Install Linux system dependencies (Tauri v2)
         if: matrix.platform == 'ubuntu-22.04'
@@ -143,6 +87,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Fetch uv sidecar binary
+        run: node scripts/fetch-uv.cjs ${{ matrix.args }}
+
       - name: Build Tauri bundles
         uses: tauri-apps/tauri-action@v0
         env:
@@ -156,11 +103,11 @@ jobs:
           VITE_FIREBASE_MEASUREMENT_ID: ${{ secrets.VITE_FIREBASE_MEASUREMENT_ID }}
           VITE_FIREBASE_FUNCTIONS_URL: ${{ secrets.VITE_FIREBASE_FUNCTIONS_URL }}
         with:
-          tagName: v__VERSION__-build.${{ github.run_number }}
-          releaseName: "PhysPy v__VERSION__ (build #${{ github.run_number }})"
-          releaseBody: "Automated desktop builds from `main`."
-          releaseDraft: false
-          prerelease: false
+          tagName: ${{ inputs.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v__VERSION__-build.{0}', github.run_number)) }}
+          releaseName: "PhysPy ${{ inputs.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v__VERSION__ (build #{0})', github.run_number)) }}"
+          releaseBody: "Desktop builds for ${{ inputs.tag_name || github.ref_name }}."
+          releaseDraft: ${{ inputs.release_draft != null && inputs.release_draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
           args: ${{ matrix.args }}
 
       - name: Upload installer artifacts

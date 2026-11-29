@@ -6,12 +6,14 @@ import { EditorView } from "@codemirror/view";
 import demo from "../examples/demo.ppy?raw";
 import * as backend from "./backend";
 import {
+  clearFindHighlights,
   createEditor,
   createViewer,
   reconfigureEditorCodeMode,
   reconfigureEditorIndent,
   setDebugLine,
   setDoc,
+  setFindHighlights,
   setGlobalIndentConfig,
   type VariableHoverInfo,
 } from "./editor/setup";
@@ -36,6 +38,15 @@ import {
 } from "./variableDescriptions";
 import { toRelativePath } from "./pathUtils";
 import {
+  type AiChatContextFile,
+  type AttachedFileDescriptor,
+  collectWorkspaceTextFiles,
+  computeLineDiffSummary,
+  isAttachableTextPath,
+  resolveAttachedFileTarget,
+  splitAiChatSegments,
+} from "./aiChatContext";
+import {
   generateStaticNotebookHtml,
   type CodeExportVisibility,
 } from "./htmlExport";
@@ -51,7 +62,17 @@ import {
   signInCloud,
   signOutCloud,
   signUpCloud,
+  type VoiceTargetCell,
 } from "./firebaseCloud";
+import {
+  MAX_PTT_DURATION_MS,
+  PushToTalkRecorder,
+  describeVoiceSttMode,
+  extractNotebookDictionary,
+  transcribeAndRefineVoice,
+  transcribeAudioToText,
+  type VoiceSttEngine,
+} from "./voicePtt";
 import {
   findVariableAtOffset,
   findVariableDefinition,
@@ -205,6 +226,7 @@ let rootDir: string | null = null;
 let dirty = false;
 let sessionRuntimeExports: Record<string, string> = {};
 const cells: CellState[] = [];
+let lastFocusedCell: CellState | null = null;
 const tabs: TabDoc[] = [];
 let activeTabId = 0;
 const expandedDirs = new Set<string>();
@@ -327,6 +349,25 @@ const cfgAiModelsStatus = $<HTMLSpanElement>("cfg-ai-models-status");
 const cfgAiApiKeyInput = $<HTMLInputElement>("cfg-ai-api-key");
 const btnCfgAiToggleKey = $<HTMLButtonElement>("btn-cfg-ai-toggle-key");
 const cfgAiSystemPromptInput = $<HTMLInputElement>("cfg-ai-system-prompt");
+const cfgVoiceSttEngineSelect = $<HTMLSelectElement>("cfg-voice-stt-engine");
+const cfgVoiceCloudFallbackCheck = $<HTMLInputElement>("cfg-voice-cloud-fallback");
+const cfgVoiceWhisperModelInput = $<HTMLInputElement>("cfg-voice-whisper-model");
+const btnCfgVoiceCheckStt = $<HTMLButtonElement>("btn-cfg-voice-check-stt");
+const cfgVoiceWhisperSizeSelect = $<HTMLSelectElement>("cfg-voice-whisper-size");
+const btnCfgVoiceInstallStt = $<HTMLButtonElement>("btn-cfg-voice-install-stt");
+const cfgVoiceSttStatusEl = $<HTMLSpanElement>("cfg-voice-stt-status");
+const btnVoicePtt = $<HTMLButtonElement>("btn-voice-ptt");
+const voicePttBar = $<HTMLDivElement>("voice-ptt-bar");
+const voicePttIndicator = $<HTMLSpanElement>("voice-ptt-indicator");
+const voicePttStatusText = $<HTMLSpanElement>("voice-ptt-status-text");
+const voicePttMeta = $<HTMLSpanElement>("voice-ptt-meta");
+const btnVoiceClose = $<HTMLButtonElement>("btn-voice-close");
+const voicePttPreviewRow = $<HTMLDivElement>("voice-ptt-preview-row");
+const voicePttPrompt = $<HTMLTextAreaElement>("voice-ptt-prompt");
+const btnVoiceTargetNew = $<HTMLButtonElement>("btn-voice-target-new");
+const btnVoiceTargetCurrent = $<HTMLButtonElement>("btn-voice-target-current");
+const voicePttContextCheck = $<HTMLInputElement>("voice-ptt-context");
+const btnVoiceRun = $<HTMLButtonElement>("btn-voice-run");
 const cfgConstantsFilterInput = $<HTMLInputElement>("cfg-constants-filter");
 const cfgConstantsListEl = $<HTMLDivElement>("cfg-constants-list");
 const btnCfgResetAllConstants = $<HTMLButtonElement>("btn-cfg-reset-all-constants");
@@ -1255,6 +1296,15 @@ async function applyHierarchicalConfig(
       } catch {
         // ignore invalid python_path
       }
+    } else if (isInitialBoot && !cfg.python_path && !activeInterpreterPath && backend.inTauri) {
+      try {
+        const status = await backend.checkManagedPythonStatus();
+        if (!status.ready && status.uv_available) {
+          await runManagedPythonSetup(false);
+        }
+      } catch {
+        // ignore managed python check failures at startup
+      }
     }
     await refreshInterpreterBadge();
     applyConstantOverridesEverywhere(cfg.constants ?? {}, true);
@@ -1514,7 +1564,19 @@ function buildYamlFromSettingsForm(): string {
   if (activeSettingsScope === "global" || aiApiKey) {
     lines.push(`ai_api_key: "${aiApiKey}"`);
   }
-  lines.push(`ai_system_prompt: "${aiSystemPrompt}"`, "");
+  const voiceSttEngine = (cfgVoiceSttEngineSelect.value || "auto").trim();
+  const voiceCloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  const voiceWhisperModel = cfgVoiceWhisperModelInput.value
+    .trim()
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+  lines.push(
+    `ai_system_prompt: "${aiSystemPrompt}"`,
+    `voice_stt_engine: ${voiceSttEngine}`,
+    `voice_cloud_fallback: ${voiceCloudFallback}`,
+    `voice_whisper_model: "${voiceWhisperModel}"`,
+    "",
+  );
   const constKeys = Object.keys(settingsConstantOverrides).sort();
   if (constKeys.length > 0) {
     lines.push("# 8. Physical Constants Overrides", "constants:");
@@ -1692,6 +1754,15 @@ function syncSettingsFormFromYamlText(yamlText: string) {
       cfgAiApiKeyInput.value = val;
     } else if (key === "ai_system_prompt" || key === "aiSystemPrompt" || key === "ai.system_prompt") {
       cfgAiSystemPromptInput.value = val;
+    } else if (key === "voice_stt_engine" || key === "voiceSttEngine") {
+      const eng = val.toLowerCase();
+      if (eng === "auto" || eng === "local" || eng === "cloud") {
+        cfgVoiceSttEngineSelect.value = eng;
+      }
+    } else if (key === "voice_cloud_fallback" || key === "voiceCloudFallback") {
+      cfgVoiceCloudFallbackCheck.checked = !["false", "0", "no"].includes(val.toLowerCase());
+    } else if (key === "voice_whisper_model" || key === "voiceWhisperModel") {
+      cfgVoiceWhisperModelInput.value = val;
     }
   }
   updateStartupFileRowVisibility();
@@ -2062,6 +2133,72 @@ $<HTMLFormElement>("python-dialog-form").addEventListener("submit", (e) => {
     e.preventDefault();
     void applyPythonSelection();
   }
+});
+
+let managedPythonSetupRunning = false;
+
+async function runManagedPythonSetup(reset: boolean): Promise<void> {
+  if (!backend.inTauri || managedPythonSetupRunning) return;
+  managedPythonSetupRunning = true;
+
+  const setupDialog = $<HTMLDialogElement>("python-setup-dialog");
+  const progressBar = $("python-setup-progress-bar");
+  const statusEl = $("python-setup-status");
+  const errorEl = $("python-setup-error");
+  const closeBtn = $<HTMLButtonElement>("btn-python-setup-close");
+  const retryBtn = $<HTMLButtonElement>("btn-python-setup-retry");
+
+  progressBar.style.width = "5%";
+  statusEl.textContent = reset
+    ? "Resetting built-in Python environment…"
+    : "Preparing built-in Python environment…";
+  errorEl.hidden = true;
+  errorEl.textContent = "";
+  closeBtn.hidden = true;
+  retryBtn.hidden = true;
+
+  if (!setupDialog.open) {
+    setupDialog.showModal();
+  }
+
+  const unlisten = await backend.onManagedPythonProgress((p) => {
+    progressBar.style.width = `${Math.max(5, Math.min(100, p.progress))}%`;
+    statusEl.textContent = p.message;
+    if (p.error) {
+      errorEl.hidden = false;
+      errorEl.textContent = p.error;
+    }
+  });
+
+  try {
+    const info = await backend.setupManagedPython(reset);
+    updateActiveInterpreterUI(info);
+    await resetSession(true);
+    setStatus(`Built-in Python ${info.version} is ready (${info.path})`);
+    if (setupDialog.open) setupDialog.close();
+  } catch (e) {
+    errorEl.hidden = false;
+    errorEl.textContent = String(e);
+    closeBtn.hidden = false;
+    retryBtn.hidden = false;
+  } finally {
+    unlisten();
+    managedPythonSetupRunning = false;
+  }
+}
+
+$("btn-reset-managed-python").addEventListener("click", () => {
+  if (pythonDialog.open) pythonDialog.close();
+  void runManagedPythonSetup(true);
+});
+
+$("btn-python-setup-close").addEventListener("click", () => {
+  const setupDialog = $<HTMLDialogElement>("python-setup-dialog");
+  if (setupDialog.open) setupDialog.close();
+});
+
+$("btn-python-setup-retry").addEventListener("click", () => {
+  void runManagedPythonSetup(true);
 });
 
 $("btn-browse-python").addEventListener("click", async () => {
@@ -4548,6 +4685,9 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   const id = nextCellId++;
   const card = document.createElement("div");
   card.className = "cell-card";
+  card.addEventListener("focusin", () => {
+    lastFocusedCell = state;
+  });
 
   const header = document.createElement("div");
   header.className = "cell-header";
@@ -4739,6 +4879,12 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   const aiTokenEstEl = document.createElement("span");
   aiTokenEstEl.className = "cell-ai-token-est";
 
+  const btnAiVoice = document.createElement("button");
+  btnAiVoice.type = "button";
+  btnAiVoice.className = "cell-btn cell-ai-voice-btn";
+  btnAiVoice.textContent = "🎙️";
+  btnAiVoice.title = "Hold to Speak (Push-to-Talk into prompt)";
+
   const btnAiGenerate = document.createElement("button");
   btnAiGenerate.type = "button";
   btnAiGenerate.className = "cell-btn run cell-ai-generate";
@@ -4755,6 +4901,7 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
     aiPromptInput,
     aiContextLabel,
     aiTokenEstEl,
+    btnAiVoice,
     btnAiGenerate,
     btnAiClose,
   );
@@ -5256,6 +5403,77 @@ const CHECK_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="no
   btnAi.addEventListener("click", () => openAiPanel());
   btnAiClose.addEventListener("click", () => openAiPanel(false));
   btnAiGenerate.addEventListener("click", () => void runAiRequest());
+
+  const cellVoiceRecorder = new PushToTalkRecorder();
+  let cellVoiceBusy = false;
+
+  const stopCellVoiceDictation = async () => {
+    btnAiVoice.classList.remove("recording");
+    if (!cellVoiceRecorder.isRecording) return;
+    cellVoiceBusy = true;
+    btnAiVoice.disabled = true;
+    aiStatusBar.hidden = false;
+    aiStatusBar.className = "cell-ai-status loading";
+    aiStatusBar.textContent = "Transcribing voice…";
+    try {
+      const audio = await cellVoiceRecorder.stop();
+      if (audio.blob.size < 128) {
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = "Recording was too short. Hold 🎙️ while speaking.";
+        return;
+      }
+      const res = await transcribePromptDictation(
+        audio,
+        true,
+        state.view.state.doc.toString().slice(0, 400),
+      );
+      const existing = aiPromptInput.value.trim();
+      aiPromptInput.value = existing ? `${existing} ${res.transcript}` : res.transcript;
+      aiPromptInput.style.height = "auto";
+      aiPromptInput.style.height = `${Math.min(120, Math.max(30, aiPromptInput.scrollHeight))}px`;
+      updateAiTokenEstimate();
+      aiStatusBar.className = "cell-ai-status";
+      aiStatusBar.textContent = `Dictated (${res.sttEngineUsed}) — review or press Enter to generate.`;
+      aiPromptInput.focus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== "RECORDING_CANCELLED") {
+        aiStatusBar.hidden = false;
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = msg;
+      }
+    } finally {
+      cellVoiceBusy = false;
+      btnAiVoice.disabled = false;
+    }
+  };
+
+  btnAiVoice.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || cellVoiceBusy || cellVoiceRecorder.isRecording) return;
+    e.preventDefault();
+    btnAiVoice.classList.add("recording");
+    aiStatusBar.hidden = false;
+    aiStatusBar.className = "cell-ai-status loading";
+    const sttSummary = getVoiceSttModeSummary();
+    aiStatusBar.textContent = `Listening… (${sttSummary.shortBadge})`;
+    void cellVoiceRecorder
+      .start(() => {
+        void stopCellVoiceDictation();
+      })
+      .catch((err) => {
+        btnAiVoice.classList.remove("recording");
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = err instanceof Error ? err.message : String(err);
+      });
+  });
+
+  const releaseCellVoice = () => {
+    if (cellVoiceRecorder.isRecording) {
+      void stopCellVoiceDictation();
+    }
+  };
+  btnAiVoice.addEventListener("pointerup", releaseCellVoice);
+  btnAiVoice.addEventListener("pointercancel", releaseCellVoice);
   aiContextCheck.addEventListener("change", () => updateAiTokenEstimate());
   aiPromptInput.addEventListener("input", () => {
     aiPromptInput.style.height = "auto";
@@ -7085,6 +7303,14 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
+  if (e.altKey && e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void startVoicePushToTalk(true);
+    }
+    return;
+  }
+
   if ((e.metaKey || e.ctrlKey) && e.key === ",") {
     e.preventDefault();
     openSettingsTab();
@@ -7554,7 +7780,8 @@ function renderOutline(): void {
 }
 
 interface GlobalMatch {
-  cell: CellState;
+  cell?: CellState;
+  view: EditorView;
   from: number;
   to: number;
 }
@@ -7563,6 +7790,48 @@ let findCaseSensitive = false;
 let findMatches: GlobalMatch[] = [];
 let findActiveIdx = -1;
 
+function syncGlobalFindHighlights(): void {
+  const byView = new Map<EditorView, { from: number; to: number; active: boolean }[]>();
+  findMatches.forEach((m, idx) => {
+    const arr = byView.get(m.view) ?? [];
+    arr.push({ from: m.from, to: m.to, active: idx === findActiveIdx });
+    byView.set(m.view, arr);
+  });
+
+  const allViews = new Set<EditorView>();
+  for (const c of cells) {
+    if (c.kind !== "media") allViews.add(c.view);
+  }
+  if (latexEditor) {
+    allViews.add(latexEditor.getEditorView());
+  }
+
+  for (const view of allViews) {
+    const ranges = byView.get(view);
+    if (ranges && ranges.length > 0) {
+      setFindHighlights(view, ranges);
+    } else {
+      clearFindHighlights(view);
+    }
+  }
+}
+
+function collectMatchesInView(
+  view: EditorView,
+  needle: string,
+  cell?: CellState,
+): void {
+  const doc = view.state.doc.toString();
+  const haystack = findCaseSensitive ? doc : doc.toLowerCase();
+  let idx = 0;
+  while (idx <= haystack.length - needle.length) {
+    const hit = haystack.indexOf(needle, idx);
+    if (hit === -1) break;
+    findMatches.push({ cell, view, from: hit, to: hit + needle.length });
+    idx = hit + Math.max(1, needle.length);
+  }
+}
+
 function computeGlobalFindMatches(): void {
   const query = $<HTMLInputElement>("global-find-input").value;
   const statusEl = $<HTMLSpanElement>("global-find-status");
@@ -7570,20 +7839,18 @@ function computeGlobalFindMatches(): void {
   if (!query) {
     findActiveIdx = -1;
     statusEl.textContent = "0 / 0";
+    syncGlobalFindHighlights();
     return;
   }
 
   const needle = findCaseSensitive ? query : query.toLowerCase();
-  for (const c of cells) {
-    if (c.kind === "media") continue;
-    const doc = c.view.state.doc.toString();
-    const haystack = findCaseSensitive ? doc : doc.toLowerCase();
-    let idx = 0;
-    while (idx <= haystack.length - needle.length) {
-      const hit = haystack.indexOf(needle, idx);
-      if (hit === -1) break;
-      findMatches.push({ cell: c, from: hit, to: hit + needle.length });
-      idx = hit + Math.max(1, needle.length);
+  const curTab = activeTab();
+  if (curTab?.kind === "latex" && latexEditor) {
+    collectMatchesInView(latexEditor.getEditorView(), needle);
+  } else {
+    for (const c of cells) {
+      if (c.kind === "media") continue;
+      collectMatchesInView(c.view, needle, c);
     }
   }
 
@@ -7596,6 +7863,7 @@ function computeGlobalFindMatches(): void {
     }
     statusEl.textContent = `${findActiveIdx + 1} / ${findMatches.length}`;
   }
+  syncGlobalFindHighlights();
 }
 
 function jumpToGlobalMatch(index: number, focusEditor = false): void {
@@ -7603,26 +7871,35 @@ function jumpToGlobalMatch(index: number, focusEditor = false): void {
   findActiveIdx = ((index % findMatches.length) + findMatches.length) % findMatches.length;
   const match = findMatches[findActiveIdx];
   $<HTMLSpanElement>("global-find-status").textContent = `${findActiveIdx + 1} / ${findMatches.length}`;
+  syncGlobalFindHighlights();
 
-  if (match.cell.collapseMode !== "expanded") {
-    setCellCollapseMode(match.cell, "expanded");
+  if (match.cell) {
+    if (match.cell.collapseMode !== "expanded") {
+      setCellCollapseMode(match.cell, "expanded");
+    }
+    if (match.cell.kind === "markdown" && !match.cell.mdEditing) {
+      match.cell.mdEditing = true;
+      applyCellKindUI(match.cell);
+    }
+    match.cell.el.scrollIntoView({ behavior: "smooth", block: "center" });
   }
-  if (match.cell.kind === "markdown" && !match.cell.mdEditing) {
-    match.cell.mdEditing = true;
-    applyCellKindUI(match.cell);
-  }
-  match.cell.el.scrollIntoView({ behavior: "smooth", block: "center" });
-  match.cell.view.dispatch({
+  match.view.dispatch({
     selection: { anchor: match.from, head: match.to },
     scrollIntoView: true,
   });
   if (focusEditor) {
-    match.cell.view.focus();
+    match.view.focus();
   }
 }
 
+function closeGlobalFindBar(): void {
+  $("global-find-bar").hidden = true;
+  findMatches = [];
+  findActiveIdx = -1;
+  syncGlobalFindHighlights();
+}
+
 function initGlobalFindBar(): void {
-  const bar = $("global-find-bar");
   const findInput = $<HTMLInputElement>("global-find-input");
   const replaceRow = $("global-replace-row");
   const replaceInput = $<HTMLInputElement>("global-replace-input");
@@ -7647,14 +7924,14 @@ function initGlobalFindBar(): void {
       jumpToGlobalMatch(e.shiftKey ? findActiveIdx - 1 : findActiveIdx + 1, false);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      bar.hidden = true;
+      closeGlobalFindBar();
     }
   });
 
   replaceInput.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      bar.hidden = true;
+      closeGlobalFindBar();
     }
   });
 
@@ -7678,7 +7955,7 @@ function initGlobalFindBar(): void {
     if (findMatches.length === 0 || findActiveIdx < 0) return;
     const match = findMatches[findActiveIdx];
     const replacement = replaceInput.value;
-    match.cell.view.dispatch({
+    match.view.dispatch({
       changes: { from: match.from, to: match.to, insert: replacement },
     });
     markDirty();
@@ -7695,25 +7972,25 @@ function initGlobalFindBar(): void {
     if (findMatches.length === 0) return;
 
     const replacement = replaceInput.value;
-    const byCell = new Map<CellState, GlobalMatch[]>();
+    const byView = new Map<EditorView, GlobalMatch[]>();
     for (const m of findMatches) {
-      const arr = byCell.get(m.cell) ?? [];
+      const arr = byView.get(m.view) ?? [];
       arr.push(m);
-      byCell.set(m.cell, arr);
+      byView.set(m.view, arr);
     }
     const count = findMatches.length;
-    for (const [c, list] of byCell) {
-      c.view.dispatch({
+    for (const [view, list] of byView) {
+      view.dispatch({
         changes: list.map((m) => ({ from: m.from, to: m.to, insert: replacement })),
       });
     }
     markDirty();
     computeGlobalFindMatches();
-    setStatus(`Replaced ${count} occurrence(s) across ${byCell.size} cell(s)`);
+    setStatus(`Replaced ${count} occurrence(s)`);
   });
 
   btnClose.addEventListener("click", () => {
-    bar.hidden = true;
+    closeGlobalFindBar();
   });
 }
 initGlobalFindBar();
@@ -8879,6 +9156,8 @@ interface AiChatSession {
   id: string;
   title: string;
   messages: backend.AiChatMessage[];
+  attachedFiles?: string[];
+  appliedEdits?: Record<string, string>;
   createdAt: number;
 }
 
@@ -8886,6 +9165,8 @@ const AI_CHAT_STORAGE_KEY = "physpy_ai_chat_sessions_v1";
 let aiChatSessions: AiChatSession[] = [];
 let activeAiChatSessionId = "";
 let aiChatBusy = false;
+const aiChatFileLenCache = new Map<string, number>();
+let aiChatWorkspaceFilesCache: backend.DirEntryItem[] = [];
 
 function loadAiChatSessions(): void {
   try {
@@ -8966,6 +9247,283 @@ function deleteAiChatSession(sessionId: string): void {
   renderAiChatPane();
 }
 
+function getAiChatFileDisplayPath(filePath: string): string {
+  if (rootDir) {
+    const rel = toRelativePath(rootDir, filePath);
+    if (rel && !rel.startsWith("..")) return rel;
+  }
+  return filePath.split(/[\\/]/).pop() || filePath;
+}
+
+function getAttachableOpenTabs(): TabDoc[] {
+  return tabs.filter(
+    (t) =>
+      t.kind !== "settings" &&
+      t.kind !== "image" &&
+      t.kind !== "pdf" &&
+      (!t.path || isAttachableTextPath(t.path)),
+  );
+}
+
+function getTabLiveContent(tab: TabDoc): string {
+  if (tab.id === activeTabId) {
+    return getActiveTabSerializedContent();
+  }
+  return tab.content;
+}
+
+function getSessionAttachedDescriptors(session: AiChatSession): AttachedFileDescriptor[] {
+  const keys = session.attachedFiles ?? [];
+  const out: AttachedFileDescriptor[] = [];
+  for (const key of keys) {
+    if (key.startsWith("tab:")) {
+      const tabId = Number(key.slice(4));
+      const tab = tabs.find((t) => t.id === tabId);
+      if (!tab) continue;
+      out.push({
+        key,
+        path: tab.path,
+        displayPath: tab.path ? getAiChatFileDisplayPath(tab.path) : tab.untitledName,
+      });
+    } else {
+      out.push({
+        key,
+        path: key,
+        displayPath: getAiChatFileDisplayPath(key),
+      });
+    }
+  }
+  return out;
+}
+
+async function readAttachedDescriptorContent(desc: AttachedFileDescriptor): Promise<string> {
+  if (desc.key.startsWith("tab:")) {
+    const tabId = Number(desc.key.slice(4));
+    const tab = tabs.find((t) => t.id === tabId);
+    const content = tab ? getTabLiveContent(tab) : "";
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  const openTab = desc.path ? tabs.find((t) => t.path === desc.path) : undefined;
+  if (openTab) {
+    const content = getTabLiveContent(openTab);
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  if (desc.path && backend.inTauri) {
+    const content = await backend.readFileByPath(desc.path);
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  return "";
+}
+
+async function applyContentToAttachedTarget(
+  target: AttachedFileDescriptor,
+  newContent: string,
+): Promise<string> {
+  const previousContent = await readAttachedDescriptorContent(target);
+  const openTab = target.key.startsWith("tab:")
+    ? tabs.find((t) => t.id === Number(target.key.slice(4)))
+    : target.path
+      ? tabs.find((t) => t.path === target.path)
+      : undefined;
+
+  if (openTab) {
+    openTab.content = newContent;
+    if (openTab.id === activeTabId) {
+      if (openTab.kind === "csv") {
+        getCsvEditor().load(newContent, {
+          path: openTab.path,
+          delimiter: openTab.csvDelimiter,
+          hasHeader: openTab.csvHasHeader ?? true,
+          dirty: !openTab.path,
+        });
+      } else if (openTab.kind === "latex") {
+        getLatexEditor().load(newContent, {
+          path: openTab.path,
+          dirty: !openTab.path,
+        });
+      } else {
+        loadDocumentIntoCells(newContent, openTab.collapsedCells, openTab.savedOutputs, openTab.id);
+      }
+    }
+    if (openTab.path && backend.inTauri) {
+      await backend.writeFileByPath(openTab.path, newContent);
+      openTab.dirty = false;
+      if (openTab.id === activeTabId) {
+        dirty = false;
+        updateTitle();
+      }
+    } else {
+      openTab.dirty = true;
+      if (openTab.id === activeTabId) {
+        markDirty();
+      }
+    }
+    renderTabsBar();
+  } else if (target.path && backend.inTauri) {
+    await backend.writeFileByPath(target.path, newContent);
+    void refreshFileTree();
+  } else {
+    throw new Error(`Cannot write to "${target.displayPath}" outside Tauri desktop runtime.`);
+  }
+
+  aiChatFileLenCache.set(target.key, Math.min(newContent.length, 20000));
+  updateAiChatTokenEstimate();
+  return previousContent;
+}
+
+function toggleSessionAttachedFile(key: string): void {
+  const session = getActiveAiChatSession();
+  const list = session.attachedFiles ? [...session.attachedFiles] : [];
+  const idx = list.indexOf(key);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(key);
+  }
+  session.attachedFiles = list;
+  saveAiChatSessions();
+  renderAiChatAttachments();
+  const desc = getSessionAttachedDescriptors(session).find((d) => d.key === key);
+  if (desc) {
+    void readAttachedDescriptorContent(desc).then(() => updateAiChatTokenEstimate());
+  } else {
+    updateAiChatTokenEstimate();
+  }
+}
+
+function renderAiChatAttachments(): void {
+  const container = $("ai-chat-attachments");
+  const attachBtn = $("btn-ai-chat-attach");
+  const session = getActiveAiChatSession();
+  const descriptors = getSessionAttachedDescriptors(session);
+
+  attachBtn.textContent =
+    descriptors.length > 0 ? `📎 Files (${descriptors.length})` : "📎 Files";
+
+  container.innerHTML = "";
+  if (descriptors.length === 0) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  for (const desc of descriptors) {
+    const chip = document.createElement("span");
+    chip.className = "ai-chat-file-chip";
+    chip.title = desc.path ?? desc.displayPath;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "ai-chat-file-chip-name";
+    nameSpan.textContent = desc.displayPath;
+    chip.append(nameSpan);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "ai-chat-file-chip-remove";
+    removeBtn.textContent = "✕";
+    removeBtn.title = `Remove ${desc.displayPath} from AI context`;
+    removeBtn.addEventListener("click", () => {
+      toggleSessionAttachedFile(desc.key);
+      if (!$("ai-chat-file-picker").hidden) {
+        renderAiChatFilePickerList();
+      }
+    });
+    chip.append(removeBtn);
+    container.append(chip);
+  }
+}
+
+function renderAiChatFilePickerList(): void {
+  const listEl = $("ai-chat-file-picker-list");
+  const filterVal = $<HTMLInputElement>("ai-chat-file-filter").value.trim().toLowerCase();
+  const session = getActiveAiChatSession();
+  const attachedSet = new Set(session.attachedFiles ?? []);
+
+  const items: { key: string; label: string; badge: string; title: string }[] = [];
+  const seenPaths = new Set<string>();
+
+  for (const tab of getAttachableOpenTabs()) {
+    const key = tab.path ?? `tab:${tab.id}`;
+    if (tab.path) seenPaths.add(tab.path);
+    const label = tab.path ? getAiChatFileDisplayPath(tab.path) : tab.untitledName;
+    items.push({
+      key,
+      label,
+      badge: tab.id === activeTabId ? "active tab" : "open tab",
+      title: tab.path ?? tab.untitledName,
+    });
+  }
+
+  for (const entry of aiChatWorkspaceFilesCache) {
+    if (seenPaths.has(entry.path)) continue;
+    const label = getAiChatFileDisplayPath(entry.path);
+    items.push({
+      key: entry.path,
+      label,
+      badge: "workspace",
+      title: entry.path,
+    });
+  }
+
+  const filtered = filterVal
+    ? items.filter(
+        (it) =>
+          it.label.toLowerCase().includes(filterVal) ||
+          it.title.toLowerCase().includes(filterVal),
+      )
+    : items;
+
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "ai-chat-file-picker-empty";
+    empty.textContent = items.length === 0 ? "No open tabs or workspace files found." : "No matching files.";
+    listEl.append(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const row = document.createElement("label");
+    row.className = "ai-chat-file-picker-item";
+    row.title = item.title;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = attachedSet.has(item.key);
+    cb.addEventListener("change", () => {
+      toggleSessionAttachedFile(item.key);
+    });
+
+    const pathSpan = document.createElement("span");
+    pathSpan.className = "ai-chat-file-picker-path";
+    pathSpan.textContent = item.label;
+
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = "ai-chat-file-picker-badge";
+    badgeSpan.textContent = item.badge;
+
+    row.append(cb, pathSpan, badgeSpan);
+    listEl.append(row);
+  }
+}
+
+async function openAiChatFilePicker(): Promise<void> {
+  const picker = $("ai-chat-file-picker");
+  picker.hidden = false;
+  if (rootDir && backend.inTauri) {
+    aiChatWorkspaceFilesCache = (await collectWorkspaceTextFiles(
+      rootDir,
+      backend.listDir,
+    )) as backend.DirEntryItem[];
+  } else {
+    aiChatWorkspaceFilesCache = [];
+  }
+  renderAiChatFilePickerList();
+  $<HTMLInputElement>("ai-chat-file-filter").focus();
+}
+
 function updateAiChatTokenEstimate(): void {
   const estEl = $("ai-chat-token-est");
   const inputEl = $<HTMLTextAreaElement>("ai-chat-input");
@@ -8984,6 +9542,14 @@ function updateAiChatTokenEstimate(): void {
     chars += Math.min(nb.length, 16000);
     for (const [k, v] of Object.entries(sessionRuntimeExports)) {
       chars += k.length + v.length + 4;
+    }
+  }
+  for (const desc of getSessionAttachedDescriptors(session)) {
+    if (desc.key.startsWith("tab:")) {
+      const tab = tabs.find((t) => t.id === Number(desc.key.slice(4)));
+      if (tab) chars += Math.min(getTabLiveContent(tab).length, 20000);
+    } else {
+      chars += aiChatFileLenCache.get(desc.key) ?? 0;
     }
   }
   const approxTokens = Math.max(1, Math.round(chars / 4));
@@ -9034,16 +9600,17 @@ function renderAiChatPane(): void {
   }
 
   messagesEl.innerHTML = "";
+  const attachedDescriptors = getSessionAttachedDescriptors(active);
   if (active.messages.length === 0) {
     const empty = document.createElement("div");
     empty.className = "ai-chat-empty";
     empty.innerHTML =
       "<strong>New AI Chat Session</strong><br/>" +
-      "Ask questions about physics, formulas, units, plots, or request PhysPy code snippets.<br/>" +
-      "Uses your configured Gemini API key from Settings.";
+      "Ask questions about physics, formulas, units, plots, or attach files via <strong>📎 Files</strong>.<br/>" +
+      "AI can read and propose edits to your attached files.";
     messagesEl.append(empty);
   } else {
-    for (const msg of active.messages) {
+    active.messages.forEach((msg, msgIdx) => {
       const card = document.createElement("div");
       card.className = `ai-chat-msg ${msg.role === "user" ? "ai-chat-msg-user" : "ai-chat-msg-assistant"}`;
 
@@ -9064,60 +9631,177 @@ function renderAiChatPane(): void {
       }
       card.append(meta);
 
+      if (msg.role === "user" && msg.attachedFiles && msg.attachedFiles.length > 0) {
+        const msgFilesEl = document.createElement("div");
+        msgFilesEl.className = "ai-chat-msg-attachments";
+        for (const fileLabel of msg.attachedFiles) {
+          const badge = document.createElement("span");
+          badge.className = "ai-chat-msg-file-badge";
+          badge.textContent = `📎 ${fileLabel}`;
+          badge.title = fileLabel;
+          msgFilesEl.append(badge);
+        }
+        card.append(msgFilesEl);
+      }
+
       const body = document.createElement("div");
       body.className = "ai-chat-msg-body";
       if (msg.role === "user") {
         body.textContent = msg.content;
       } else {
-        body.innerHTML = renderMarkdownWithLatex(msg.content);
-        body.querySelectorAll("pre").forEach((preEl) => {
-          const codeText = (preEl.textContent ?? "").trim();
-          if (!codeText) return;
-          const bar = document.createElement("div");
-          bar.className = "ai-chat-code-toolbar";
+        const segments = splitAiChatSegments(msg.content);
+        for (const seg of segments) {
+          if (seg.kind === "markdown") {
+            const mdWrap = document.createElement("div");
+            mdWrap.innerHTML = renderMarkdownWithLatex(seg.text);
+            mdWrap.querySelectorAll("pre").forEach((preEl) => {
+              const codeText = (preEl.textContent ?? "").trim();
+              if (!codeText) return;
+              const bar = document.createElement("div");
+              bar.className = "ai-chat-code-toolbar";
 
-          const btnCopy = document.createElement("button");
-          btnCopy.type = "button";
-          btnCopy.className = "ai-chat-code-btn";
-          btnCopy.textContent = "📋 Copy";
-          btnCopy.addEventListener("click", async () => {
-            try {
-              await navigator.clipboard.writeText(codeText);
-              btnCopy.textContent = "✓ Copied";
-              setTimeout(() => {
-                btnCopy.textContent = "📋 Copy";
-              }, 1100);
-            } catch {
-              // Ignore clipboard errors
-            }
-          });
+              const btnCopy = document.createElement("button");
+              btnCopy.type = "button";
+              btnCopy.className = "ai-chat-code-btn";
+              btnCopy.textContent = "📋 Copy";
+              btnCopy.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(codeText);
+                  btnCopy.textContent = "✓ Copied";
+                  setTimeout(() => {
+                    btnCopy.textContent = "📋 Copy";
+                  }, 1100);
+                } catch {
+                  // Ignore clipboard errors
+                }
+              });
 
-          const btnInsert = document.createElement("button");
-          btnInsert.type = "button";
-          btnInsert.className = "ai-chat-code-btn";
-          btnInsert.textContent = "+ Cell";
-          btnInsert.title = "Insert as a new code cell in the notebook";
-          btnInsert.addEventListener("click", () => {
-            const newCell = createCellCard({
-              kind: "code",
-              title: "AI Snippet",
-              source: codeText + "\n",
+              const btnInsert = document.createElement("button");
+              btnInsert.type = "button";
+              btnInsert.className = "ai-chat-code-btn";
+              btnInsert.textContent = "+ Cell";
+              btnInsert.title = "Insert as a new code cell in the notebook";
+              btnInsert.addEventListener("click", () => {
+                const newCell = createCellCard({
+                  kind: "code",
+                  title: "AI Snippet",
+                  source: codeText + "\n",
+                });
+                markDirty();
+                newCell.view.focus();
+                setStatus("Inserted AI code block as a new cell");
+              });
+
+              bar.append(btnCopy, btnInsert);
+              preEl.parentElement?.insertBefore(bar, preEl);
             });
-            markDirty();
-            newCell.view.focus();
-            setStatus("Inserted AI code block as a new cell");
-          });
+            body.append(mdWrap);
+          } else {
+            const { edit } = seg;
+            const editKey = `${msgIdx}:${edit.id}`;
+            const target = resolveAttachedFileTarget(edit.path, attachedDescriptors);
+            const isApplied = Boolean(active.appliedEdits && editKey in active.appliedEdits);
 
-          bar.append(btnCopy, btnInsert);
-          preEl.parentElement?.insertBefore(bar, preEl);
-        });
+            const editCard = document.createElement("div");
+            editCard.className = "ai-chat-edit-card";
+
+            const editHead = document.createElement("div");
+            editHead.className = "ai-chat-edit-header";
+
+            const titleSpan = document.createElement("span");
+            titleSpan.className = "ai-chat-edit-title";
+            titleSpan.textContent = `📝 ${target ? target.displayPath : edit.path}`;
+            titleSpan.title = target?.path ?? edit.path;
+
+            const statsSpan = document.createElement("span");
+            statsSpan.className = "ai-chat-edit-stats";
+            statsSpan.textContent = target ? `${edit.content.split("\n").length} lines` : "Not attached";
+
+            const actions = document.createElement("div");
+            actions.className = "ai-chat-edit-actions";
+
+            const btnApply = document.createElement("button");
+            btnApply.type = "button";
+            btnApply.className = `ai-chat-edit-apply-btn${isApplied ? " applied" : ""}`;
+            btnApply.textContent = isApplied ? "✓ Applied" : "Apply";
+            btnApply.disabled = !target || isApplied;
+            btnApply.title = target
+              ? `Apply proposed changes to ${target.displayPath}`
+              : "Attach this file to AI Chat context to allow applying edits";
+
+            btnApply.addEventListener("click", async () => {
+              if (!target) return;
+              btnApply.disabled = true;
+              try {
+                const prev = await applyContentToAttachedTarget(target, edit.content);
+                if (!active.appliedEdits) active.appliedEdits = {};
+                active.appliedEdits[editKey] = prev;
+                saveAiChatSessions();
+                setStatus(`Applied AI edit to ${target.displayPath}`);
+                renderAiChatPane();
+              } catch (err) {
+                setStatus(`Failed to apply edit: ${String(err)}`);
+                btnApply.disabled = false;
+              }
+            });
+
+            actions.append(btnApply);
+
+            if (isApplied && target) {
+              const btnRevert = document.createElement("button");
+              btnRevert.type = "button";
+              btnRevert.className = "ai-chat-edit-revert-btn";
+              btnRevert.textContent = "↩ Revert";
+              btnRevert.title = `Restore ${target.displayPath} to its previous content`;
+              btnRevert.addEventListener("click", async () => {
+                const prev = active.appliedEdits?.[editKey];
+                if (prev === undefined) return;
+                btnRevert.disabled = true;
+                try {
+                  await applyContentToAttachedTarget(target, prev);
+                  delete active.appliedEdits![editKey];
+                  saveAiChatSessions();
+                  setStatus(`Reverted AI edit on ${target.displayPath}`);
+                  renderAiChatPane();
+                } catch (err) {
+                  setStatus(`Failed to revert edit: ${String(err)}`);
+                  btnRevert.disabled = false;
+                }
+              });
+              actions.append(btnRevert);
+            }
+
+            if (target) {
+              void readAttachedDescriptorContent(target).then((currentContent) => {
+                const diff = computeLineDiffSummary(currentContent, edit.content);
+                if (!diff.changed) {
+                  statsSpan.textContent = isApplied ? "applied" : "no changes";
+                } else {
+                  statsSpan.textContent = `+${diff.added} / -${diff.removed}`;
+                }
+              });
+            }
+
+            editHead.append(titleSpan, statsSpan, actions);
+
+            const previewPre = document.createElement("pre");
+            previewPre.className = "ai-chat-edit-preview";
+            const previewCode = document.createElement("code");
+            previewCode.textContent = edit.content;
+            previewPre.append(previewCode);
+
+            editCard.append(editHead, previewPre);
+            body.append(editCard);
+          }
+        }
       }
       card.append(body);
       messagesEl.append(card);
-    }
+    });
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  renderAiChatAttachments();
   updateAiChatTokenEstimate();
 }
 
@@ -9135,7 +9819,15 @@ async function sendAiChatMessage(): Promise<void> {
     session.title = text.length > 26 ? text.slice(0, 25) + "…" : text;
   }
 
-  session.messages.push({ role: "user", content: text });
+  const attachedDescriptors = getSessionAttachedDescriptors(session);
+  session.messages.push({
+    role: "user",
+    content: text,
+    attachedFiles:
+      attachedDescriptors.length > 0
+        ? attachedDescriptors.map((d) => d.displayPath)
+        : undefined,
+  });
   inputEl.value = "";
   aiChatBusy = true;
   statusEl.textContent = "Thinking…";
@@ -9150,6 +9842,19 @@ async function sendAiChatMessage(): Promise<void> {
           .join("\n\n")
       : "";
     const exportsPayload = includeCtx ? { ...sessionRuntimeExports } : {};
+    const contextFiles: AiChatContextFile[] = [];
+    for (const desc of attachedDescriptors) {
+      try {
+        const content = await readAttachedDescriptorContent(desc);
+        contextFiles.push({
+          path: desc.displayPath,
+          content,
+          editable: true,
+        });
+      } catch {
+        // Skip unreadable files
+      }
+    }
 
     const activeProvider = (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase();
     const res =
@@ -9158,12 +9863,14 @@ async function sendAiChatMessage(): Promise<void> {
             messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
             notebookSource,
             exports: exportsPayload,
+            contextFiles,
             extraSystemPrompt: currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
           })
         : await backend.aiChat({
             messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
             notebookSource,
             exports: exportsPayload,
+            contextFiles,
             workspaceDir: rootDir,
           });
 
@@ -9222,6 +9929,103 @@ function initAiChatSidebar(): void {
   $("btn-ai-chat-send").addEventListener("click", () => {
     void sendAiChatMessage();
   });
+
+  $("btn-ai-chat-attach").addEventListener("click", () => {
+    const picker = $("ai-chat-file-picker");
+    if (picker.hidden) {
+      void openAiChatFilePicker();
+    } else {
+      picker.hidden = true;
+    }
+  });
+
+  $("btn-ai-chat-close-picker").addEventListener("click", () => {
+    $("ai-chat-file-picker").hidden = true;
+  });
+
+  $("ai-chat-file-filter").addEventListener("input", () => {
+    renderAiChatFilePickerList();
+  });
+
+  $("btn-ai-chat-browse").addEventListener("click", async () => {
+    const picked = await backend.pickContextFiles();
+    if (picked.length === 0) return;
+    const session = getActiveAiChatSession();
+    const list = session.attachedFiles ? [...session.attachedFiles] : [];
+    for (const p of picked) {
+      if (!list.includes(p)) list.push(p);
+    }
+    session.attachedFiles = list;
+    saveAiChatSessions();
+    renderAiChatAttachments();
+    if (!$("ai-chat-file-picker").hidden) {
+      renderAiChatFilePickerList();
+    }
+    for (const desc of getSessionAttachedDescriptors(session)) {
+      if (picked.includes(desc.key)) {
+        void readAttachedDescriptorContent(desc).then(() => updateAiChatTokenEstimate());
+      }
+    }
+  });
+
+  const btnAiChatVoice = $<HTMLButtonElement>("btn-ai-chat-voice");
+  const aiChatStatusEl = $("ai-chat-status");
+  const aiChatVoiceRecorder = new PushToTalkRecorder();
+  let aiChatVoiceBusy = false;
+
+  const stopAiChatVoice = async () => {
+    btnAiChatVoice.classList.remove("recording");
+    if (!aiChatVoiceRecorder.isRecording) return;
+    aiChatVoiceBusy = true;
+    btnAiChatVoice.disabled = true;
+    aiChatStatusEl.textContent = "Transcribing voice…";
+    try {
+      const audio = await aiChatVoiceRecorder.stop();
+      if (audio.blob.size < 128) {
+        aiChatStatusEl.textContent = "Recording too short. Hold 🎙️ while speaking.";
+        return;
+      }
+      const res = await transcribePromptDictation(audio, false);
+      const chatInput = $<HTMLTextAreaElement>("ai-chat-input");
+      const existing = chatInput.value.trim();
+      chatInput.value = existing ? `${existing} ${res.transcript}` : res.transcript;
+      updateAiChatTokenEstimate();
+      aiChatStatusEl.textContent = `Dictated (${res.sttEngineUsed}) — press Enter to send.`;
+      chatInput.focus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== "RECORDING_CANCELLED") {
+        aiChatStatusEl.textContent = msg;
+      }
+    } finally {
+      aiChatVoiceBusy = false;
+      btnAiChatVoice.disabled = false;
+    }
+  };
+
+  btnAiChatVoice.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || aiChatVoiceBusy || aiChatBusy || aiChatVoiceRecorder.isRecording) return;
+    e.preventDefault();
+    btnAiChatVoice.classList.add("recording");
+    const sttSummary = getVoiceSttModeSummary();
+    aiChatStatusEl.textContent = `Listening… (${sttSummary.shortBadge})`;
+    void aiChatVoiceRecorder
+      .start(() => {
+        void stopAiChatVoice();
+      })
+      .catch((err) => {
+        btnAiChatVoice.classList.remove("recording");
+        aiChatStatusEl.textContent = err instanceof Error ? err.message : String(err);
+      });
+  });
+
+  const releaseAiChatVoice = () => {
+    if (aiChatVoiceRecorder.isRecording) {
+      void stopAiChatVoice();
+    }
+  };
+  btnAiChatVoice.addEventListener("pointerup", releaseAiChatVoice);
+  btnAiChatVoice.addEventListener("pointercancel", releaseAiChatVoice);
 
   const inputEl = $<HTMLTextAreaElement>("ai-chat-input");
   inputEl.addEventListener("input", () => {
@@ -9525,6 +10329,397 @@ async function initializeAppStartup() {
     cells[0].view.focus();
   }
 }
+
+// --- Voice Push-to-Talk (AP-11) ---------------------------------------------
+const voiceRecorder = new PushToTalkRecorder();
+let cachedLocalSttStatus: backend.LocalSttStatus | null = null;
+
+function getVoiceSttModeSummary() {
+  const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+  const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  return describeVoiceSttMode(cachedLocalSttStatus, sttEngine, cloudFallback);
+}
+
+async function transcribePromptDictation(
+  audio: { blob: Blob; mimeType: string; durationMs: number },
+  hasActiveCell: boolean,
+  activeCellPreview?: string,
+) {
+  const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+  const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
+  const codeSources = cells
+    .filter((c) => c.kind === "code")
+    .map((c) => c.view.state.doc.toString());
+  const dictionaryTerms = extractNotebookDictionary(
+    codeSources,
+    Object.keys(sessionRuntimeExports),
+  );
+  return transcribeAudioToText({
+    audio,
+    sttEngine,
+    cloudFallback,
+    whisperModelPath,
+    dictionaryTerms,
+    hasActiveCell,
+    activeCellPreview,
+  });
+}
+
+function updateVoiceSttModeUi(): void {
+  const summary = getVoiceSttModeSummary();
+  cfgVoiceSttStatusEl.textContent = summary.detailMessage;
+  cfgVoiceSttStatusEl.className = `voice-stt-status-hint is-${summary.mode}`;
+  btnVoicePtt.title = `Push-to-Talk (Hold button or Alt+Space, max 60s)\n${summary.detailMessage}`;
+}
+
+async function refreshLocalSttStatus(): Promise<void> {
+  cfgVoiceSttStatusEl.textContent = "Checking local Whisper…";
+  cfgVoiceSttStatusEl.className = "voice-stt-status-hint";
+  try {
+    cachedLocalSttStatus = await backend.checkLocalSttStatus(
+      cfgVoiceWhisperModelInput.value.trim() || undefined,
+    );
+  } catch {
+    cachedLocalSttStatus = null;
+  }
+  updateVoiceSttModeUi();
+}
+
+btnCfgVoiceCheckStt.addEventListener("click", () => {
+  void refreshLocalSttStatus();
+});
+btnCfgVoiceInstallStt.addEventListener("click", async () => {
+  const size = (cfgVoiceWhisperSizeSelect.value || "base") as "tiny" | "base" | "small";
+  btnCfgVoiceInstallStt.disabled = true;
+  btnCfgVoiceCheckStt.disabled = true;
+  btnCfgVoiceInstallStt.textContent = "Installing…";
+  cfgVoiceSttStatusEl.textContent = `Installing faster-whisper (${size} model) into ~/.physpy/whisper-venv… this may take a minute.`;
+  cfgVoiceSttStatusEl.className = "voice-stt-status-hint";
+  try {
+    cachedLocalSttStatus = await backend.installLocalStt(size);
+    updateVoiceSttModeUi();
+  } catch (err) {
+    cfgVoiceSttStatusEl.textContent = `Installation failed: ${err instanceof Error ? err.message : String(err)}`;
+    cfgVoiceSttStatusEl.className = "voice-stt-status-hint is-unavailable";
+  } finally {
+    btnCfgVoiceInstallStt.disabled = false;
+    btnCfgVoiceCheckStt.disabled = false;
+    btnCfgVoiceInstallStt.textContent = "⬇ Install Local Whisper";
+  }
+});
+cfgVoiceSttEngineSelect.addEventListener("change", () => updateVoiceSttModeUi());
+cfgVoiceCloudFallbackCheck.addEventListener("change", () => updateVoiceSttModeUi());
+cfgVoiceWhisperModelInput.addEventListener("change", () => {
+  void refreshLocalSttStatus();
+});
+void refreshLocalSttStatus();
+
+let voicePttBusy = false;
+let voiceShortcutHeld = false;
+let voiceTimerInterval: ReturnType<typeof setInterval> | null = null;
+let voiceRecordStartMs = 0;
+let voiceSelectedTarget: VoiceTargetCell = "new_cell";
+let voiceTargetCellRef: CellState | null = null;
+
+function getVoiceActiveCodeCell(): CellState | null {
+  const focused = cells.find((c) => c.view.hasFocus && c.kind === "code");
+  if (focused) return focused;
+  if (lastFocusedCell && cells.includes(lastFocusedCell) && lastFocusedCell.kind === "code") {
+    return lastFocusedCell;
+  }
+  const fallback = getFocusedOrActiveCell();
+  return fallback && fallback.kind === "code" ? fallback : null;
+}
+
+function setVoiceTarget(target: VoiceTargetCell): void {
+  const hasCurrent = voiceTargetCellRef !== null && cells.includes(voiceTargetCellRef);
+  const effective: VoiceTargetCell = target === "current_cell" && hasCurrent ? "current_cell" : "new_cell";
+  voiceSelectedTarget = effective;
+  btnVoiceTargetNew.classList.toggle("active", effective === "new_cell");
+  btnVoiceTargetCurrent.classList.toggle("active", effective === "current_cell");
+  btnVoiceTargetCurrent.disabled = !hasCurrent;
+}
+
+function setVoiceUiStatus(mode: "recording" | "loading" | "ready" | "error", text: string, meta = ""): void {
+  voicePttBar.hidden = false;
+  voicePttIndicator.className = `voice-ptt-indicator ${mode === "loading" ? "" : mode}`;
+  voicePttStatusText.textContent = text;
+  voicePttMeta.textContent = meta;
+}
+
+function closeVoicePttBar(): void {
+  if (voiceTimerInterval) {
+    clearInterval(voiceTimerInterval);
+    voiceTimerInterval = null;
+  }
+  if (voiceRecorder.isRecording) {
+    voiceRecorder.cancel();
+  }
+  btnVoicePtt.classList.remove("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "false");
+  voicePttBar.hidden = true;
+  voicePttPreviewRow.hidden = true;
+  voiceShortcutHeld = false;
+}
+
+async function startVoicePushToTalk(fromShortcut = false): Promise<void> {
+  if (voicePttBusy || voiceRecorder.isRecording) return;
+  if (fromShortcut) voiceShortcutHeld = true;
+
+  voiceTargetCellRef = getVoiceActiveCodeCell();
+  voicePttPreviewRow.hidden = true;
+  btnVoicePtt.classList.add("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "true");
+  voiceRecordStartMs = Date.now();
+  const maxSec = Math.round(MAX_PTT_DURATION_MS / 1000);
+  const sttSummary = getVoiceSttModeSummary();
+  setVoiceUiStatus(
+    "recording",
+    `Listening… 00s / ${maxSec}s (release to transcribe)`,
+    sttSummary.shortBadge,
+  );
+
+  if (voiceTimerInterval) clearInterval(voiceTimerInterval);
+  voiceTimerInterval = setInterval(() => {
+    const elapsed = Math.min(maxSec, Math.floor((Date.now() - voiceRecordStartMs) / 1000));
+    const padded = String(elapsed).padStart(2, "0");
+    voicePttStatusText.textContent = `Listening… ${padded}s / ${maxSec}s (release to transcribe)`;
+  }, 250);
+
+  try {
+    await voiceRecorder.start(() => {
+      void stopVoicePushToTalkAndRefine();
+    });
+  } catch (err) {
+    if (voiceTimerInterval) {
+      clearInterval(voiceTimerInterval);
+      voiceTimerInterval = null;
+    }
+    btnVoicePtt.classList.remove("recording");
+    btnVoicePtt.setAttribute("aria-pressed", "false");
+    voiceShortcutHeld = false;
+    setVoiceUiStatus("error", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function stopVoicePushToTalkAndRefine(): Promise<void> {
+  if (voiceTimerInterval) {
+    clearInterval(voiceTimerInterval);
+    voiceTimerInterval = null;
+  }
+  voiceShortcutHeld = false;
+  btnVoicePtt.classList.remove("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "false");
+
+  if (!voiceRecorder.isRecording) return;
+
+  voicePttBusy = true;
+  btnVoicePtt.disabled = true;
+  setVoiceUiStatus("loading", "Transcribing & refining prompt (Stage 1)…");
+
+  try {
+    const audio = await voiceRecorder.stop();
+    if (audio.blob.size < 128) {
+      setVoiceUiStatus("error", "Recording was too short. Hold the button or Alt+Space while speaking.");
+      return;
+    }
+
+    const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+    const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+    const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
+    const codeSources = cells
+      .filter((c) => c.kind === "code")
+      .map((c) => c.view.state.doc.toString());
+    const dictionaryTerms = extractNotebookDictionary(
+      codeSources,
+      Object.keys(sessionRuntimeExports),
+    );
+    const activePreview = voiceTargetCellRef
+      ? voiceTargetCellRef.view.state.doc.toString().slice(0, 400)
+      : "";
+
+    const refined = await transcribeAndRefineVoice({
+      audio,
+      sttEngine,
+      cloudFallback,
+      whisperModelPath,
+      dictionaryTerms,
+      hasActiveCell: voiceTargetCellRef !== null,
+      activeCellPreview: activePreview,
+    });
+
+    voicePttPrompt.value = refined.refinedPrompt;
+    setVoiceTarget(refined.target);
+    voicePttContextCheck.checked = refined.useContext;
+    voicePttPreviewRow.hidden = false;
+
+    const tokParts: string[] = [`STT: ${refined.sttEngineUsed}`];
+    if (typeof refined.inputTokens === "number") tokParts.push(`↑ ${refined.inputTokens}`);
+    if (typeof refined.outputTokens === "number") tokParts.push(`↓ ${refined.outputTokens} tok`);
+    setVoiceUiStatus(
+      "ready",
+      `Transcript: “${refined.transcript}”`,
+      tokParts.join(" · "),
+    );
+    voicePttPrompt.focus();
+    voicePttPrompt.select();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg !== "RECORDING_CANCELLED") {
+      setVoiceUiStatus("error", msg);
+      if (/sign in to physpy cloud|pro plan|cloud/i.test(msg)) {
+        const btnCfg = document.createElement("button");
+        btnCfg.type = "button";
+        btnCfg.className = "cell-ai-settings-link";
+        btnCfg.textContent = "Open Settings →";
+        btnCfg.addEventListener("click", () => openSettingsTab("global"));
+        voicePttStatusText.append(" ", btnCfg);
+      }
+    }
+  } finally {
+    voicePttBusy = false;
+    btnVoicePtt.disabled = false;
+  }
+}
+
+async function runVoiceStage2Generate(): Promise<void> {
+  if (voicePttBusy) return;
+  const promptText = voicePttPrompt.value.trim();
+  if (!promptText) {
+    setVoiceUiStatus("error", "Prompt cannot be empty.");
+    voicePttPrompt.focus();
+    return;
+  }
+
+  voicePttBusy = true;
+  btnVoiceRun.disabled = true;
+  setVoiceUiStatus("loading", "Generating PhysPy code (Stage 2)…");
+
+  try {
+    const useContext = voicePttContextCheck.checked;
+    const refCell =
+      voiceTargetCellRef && cells.includes(voiceTargetCellRef)
+        ? voiceTargetCellRef
+        : getVoiceActiveCodeCell();
+
+    let contextBefore = "";
+    let exportsCtx: Record<string, string> = {};
+    let cellSource = "";
+
+    if (useContext) {
+      const refIdx = refCell ? cells.indexOf(refCell) : cells.length;
+      const limitIdx =
+        voiceSelectedTarget === "new_cell" ? refIdx + 1 : Math.max(0, refIdx);
+      contextBefore = cells
+        .slice(0, limitIdx)
+        .filter((c) => c.kind === "code" && c.view.state.doc.toString().trim().length > 0)
+        .map(
+          (c, i) =>
+            `# --- Cell ${i + 1}${c.title ? `: ${c.title}` : ""} ---\n${c.view.state.doc.toString()}`,
+        )
+        .join("\n\n");
+      exportsCtx = { ...sessionRuntimeExports };
+      if (voiceSelectedTarget === "current_cell" && refCell) {
+        cellSource = refCell.view.state.doc.toString();
+      }
+    }
+
+    const activeProvider = (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase();
+    const extraSystemPrompt = currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim();
+
+    const res =
+      activeProvider === "physpy_cloud" || getCurrentCloudUser() !== null
+        ? await callCloudAiAssist({
+            prompt: promptText,
+            cellSource,
+            contextBefore,
+            exports: exportsCtx,
+            extraSystemPrompt,
+          })
+        : await backend.aiAssist({
+            prompt: promptText,
+            cellSource,
+            contextBefore,
+            exports: exportsCtx,
+            workspaceDir: rootDir,
+          });
+
+    let targetCell: CellState;
+    if (voiceSelectedTarget === "current_cell" && refCell) {
+      targetCell = refCell;
+    } else {
+      const insertAt = refCell ? cells.indexOf(refCell) + 1 : cells.length;
+      targetCell = createCellCard({ kind: "code", title: "", source: "" }, insertAt);
+    }
+
+    targetCell.view.dispatch({
+      changes: {
+        from: 0,
+        to: targetCell.view.state.doc.length,
+        insert: res.code,
+      },
+    });
+    markDirty();
+    targetCell.el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    targetCell.view.focus();
+
+    const tokParts: string[] = [];
+    if (typeof res.input_tokens === "number") tokParts.push(`↑ ${res.input_tokens}`);
+    if (typeof res.output_tokens === "number") tokParts.push(`↓ ${res.output_tokens} tok`);
+    setVoiceUiStatus(
+      "ready",
+      res.explanation || "Code inserted into cell.",
+      tokParts.length > 0 ? tokParts.join(" · ") : "",
+    );
+    voicePttPreviewRow.hidden = true;
+  } catch (err) {
+    setVoiceUiStatus("error", err instanceof Error ? err.message : String(err));
+  } finally {
+    voicePttBusy = false;
+    btnVoiceRun.disabled = false;
+  }
+}
+
+btnVoicePtt.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  void startVoicePushToTalk(false);
+});
+
+const handleVoicePointerRelease = () => {
+  if (voiceRecorder.isRecording) {
+    void stopVoicePushToTalkAndRefine();
+  }
+};
+btnVoicePtt.addEventListener("pointerup", handleVoicePointerRelease);
+btnVoicePtt.addEventListener("pointercancel", handleVoicePointerRelease);
+
+window.addEventListener("keyup", (e) => {
+  if (voiceShortcutHeld && (e.code === "Space" || e.key === "Alt")) {
+    void stopVoicePushToTalkAndRefine();
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (voiceRecorder.isRecording) {
+    void stopVoicePushToTalkAndRefine();
+  }
+});
+
+btnVoiceTargetNew.addEventListener("click", () => setVoiceTarget("new_cell"));
+btnVoiceTargetCurrent.addEventListener("click", () => setVoiceTarget("current_cell"));
+btnVoiceRun.addEventListener("click", () => void runVoiceStage2Generate());
+btnVoiceClose.addEventListener("click", () => closeVoicePttBar());
+voicePttPrompt.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    void runVoiceStage2Generate();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    closeVoicePttBar();
+  }
+});
 
 window.addEventListener("beforeunload", () => {
   pdfViewer?.saveCurrentPosition();

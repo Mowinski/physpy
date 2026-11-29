@@ -196,3 +196,47 @@ def test_call_gemini_chat_multi_turn(monkeypatch):
     assert res["input_tokens"] == 42
     assert res["output_tokens"] == 18
     assert [c["role"] for c in captured["body"]["contents"]] == ["user", "model", "user"]
+
+
+def test_call_gemini_chat_includes_context_files(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {
+                    "candidates": [{"content": {"parts": [{"text": "Updated."}]}}],
+                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+                }
+            ).encode("utf-8")
+
+    def fake_urlopen(req, timeout=180, context=None):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    res = call_gemini_chat(
+        {
+            "api_key": "test-key",
+            "model": "gemini-3.8-flash",
+            "notebook_source": "",
+            "exports": {},
+            "context_files": [
+                {"path": "notes/report.tex", "content": "\\section{Intro}", "editable": True},
+                {"path": "data/vals.csv", "content": "x,y\n1,2\n", "editable": True},
+            ],
+            "messages": [{"role": "user", "content": "Update report.tex"}],
+        }
+    )
+    assert res["ok"] is True
+    sys_text = captured["body"]["systemInstruction"]["parts"][0]["text"]
+    assert "### Attached file: `notes/report.tex`" in sys_text
+    assert "\\section{Intro}" in sys_text
+    assert "### Attached file: `data/vals.csv`" in sys_text
+    assert "physpy-edit" in sys_text
