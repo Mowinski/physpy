@@ -1,12 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
-import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getRemoteConfig } from "firebase-admin/remote-config";
 import { getStorage } from "firebase-admin/storage";
 import { onRequest, type Request } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
 import type { Response } from "express";
+import {
+  isAdminClaim,
+  matchesUserSearch,
+  normalizeAdminUserRecord,
+  validateAdminUpdateBody,
+} from "./adminHelpers.js";
 
 initializeApp();
 
@@ -63,6 +69,7 @@ interface UserProfile {
   aiRequestsToday?: number;
   aiQuotaDate?: string;
   aiTokensTotal?: number;
+  disabled?: boolean;
 }
 
 interface ReportDoc {
@@ -83,7 +90,7 @@ function generateReportId(): string {
 
 function setCorsHeaders(res: Response): void {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("Access-Control-Max-Age", "3600");
 }
@@ -100,6 +107,19 @@ async function verifyRequestAuth(req: Request): Promise<DecodedIdToken | null> {
   } catch {
     return null;
   }
+}
+
+async function verifyAdminRequest(req: Request, res: Response): Promise<DecodedIdToken | null> {
+  const decoded = await verifyRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: "UNAUTHORIZED", message: "Valid Firebase ID token required." });
+    return null;
+  }
+  if (!isAdminClaim(decoded)) {
+    res.status(403).json({ error: "FORBIDDEN", message: "Admin privileges required." });
+    return null;
+  }
+  return decoded;
 }
 
 async function ensureUserProfile(uid: string, email?: string): Promise<UserProfile> {
@@ -126,6 +146,7 @@ async function ensureUserProfile(uid: string, email?: string): Promise<UserProfi
       aiRequestsToday: sameDay && typeof data.aiRequestsToday === "number" ? data.aiRequestsToday : 0,
       aiQuotaDate: today,
       aiTokensTotal: typeof data.aiTokensTotal === "number" ? data.aiTokensTotal : 0,
+      disabled: data.disabled === true,
     };
   }
 
@@ -145,6 +166,17 @@ async function ensureUserProfile(uid: string, email?: string): Promise<UserProfi
     createdAt: FieldValue.serverTimestamp(),
   });
   return profile;
+}
+
+function rejectIfDisabled(profile: UserProfile, res: Response): boolean {
+  if (profile.disabled) {
+    res.status(403).json({
+      error: "ACCOUNT_DISABLED",
+      message: "Your account has been disabled by an administrator.",
+    });
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -200,6 +232,7 @@ export const publishReport = onRequest(
     const db = getFirestore();
     const uid = decoded.uid;
     const profile = await ensureUserProfile(uid, decoded.email);
+    if (rejectIfDisabled(profile, res)) return;
 
     let reportId = requestedReportId;
     let isUpdate = false;
@@ -377,6 +410,7 @@ export const listMyReports = onRequest(
     const db = getFirestore();
     const uid = decoded.uid;
     const profile = await ensureUserProfile(uid, decoded.email);
+    if (rejectIfDisabled(profile, res)) return;
 
     const snap = await db
       .collection("reports")
@@ -620,6 +654,7 @@ export const getCloudAccountStatus = onRequest(
       aiDailyLimit: profile.aiDailyLimit ?? DEFAULT_FREE_AI_DAILY_LIMIT,
       aiRequestsToday: profile.aiRequestsToday ?? 0,
       aiTokensTotal: profile.aiTokensTotal ?? 0,
+      disabled: profile.disabled ?? false,
     });
   },
 );
@@ -655,6 +690,7 @@ export const cloudAiAssist = onRequest(
     }
 
     const profile = await ensureUserProfile(decoded.uid, decoded.email);
+    if (rejectIfDisabled(profile, res)) return;
     const dailyLimit = profile.aiDailyLimit ?? DEFAULT_FREE_AI_DAILY_LIMIT;
     const usedToday = profile.aiRequestsToday ?? 0;
     if (usedToday >= dailyLimit) {
@@ -782,6 +818,7 @@ export const cloudAiChat = onRequest(
     }
 
     const profile = await ensureUserProfile(decoded.uid, decoded.email);
+    if (rejectIfDisabled(profile, res)) return;
     const dailyLimit = profile.aiDailyLimit ?? DEFAULT_FREE_AI_DAILY_LIMIT;
     const usedToday = profile.aiRequestsToday ?? 0;
     if (usedToday >= dailyLimit) {
@@ -940,6 +977,7 @@ export const cloudVoiceRefine = onRequest(
     }
 
     const profile = await ensureUserProfile(decoded.uid, decoded.email);
+    if (rejectIfDisabled(profile, res)) return;
     if (profile.plan !== "pro") {
       res.status(403).json({
         error: "PRO_PLAN_REQUIRED",
@@ -1092,5 +1130,170 @@ export const cloudVoiceRefine = onRequest(
         message: err instanceof Error ? err.message : String(err),
       });
     }
+  },
+);
+
+// --- PhysPy Admin Panel Endpoints -------------------------------------------
+
+const ADMIN_PROFILE_DEFAULTS = {
+  freeMaxReports: DEFAULT_FREE_MAX_REPORTS,
+  freeAiDailyLimit: DEFAULT_FREE_AI_DAILY_LIMIT,
+  proAiDailyLimit: DEFAULT_PRO_AI_DAILY_LIMIT,
+};
+
+/**
+ * Lists user profiles with pagination and optional email/uid search.
+ * Requires Firebase Custom Claim `admin: true`.
+ * GET /adminListUsers?limit=25&cursor=...&search=...
+ */
+export const adminListUsers = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    const rawLimit = Number.parseInt(String(req.query.limit ?? "25"), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 25;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const cursor = typeof req.query.cursor === "string" ? req.query.cursor.trim() : "";
+
+    const db = getFirestore();
+    const usersCol = db.collection("users");
+
+    if (!search) {
+      let query = usersCol.orderBy(FieldPath.documentId());
+      if (cursor) {
+        query = query.startAfter(cursor);
+      }
+      const snap = await query.limit(limit + 1).get();
+      const hasMore = snap.docs.length > limit;
+      const pageDocs = hasMore ? snap.docs.slice(0, limit) : snap.docs;
+      const users = pageDocs.map((doc) =>
+        normalizeAdminUserRecord(
+          doc.id,
+          (doc.data() ?? {}) as Record<string, unknown>,
+          ADMIN_PROFILE_DEFAULTS,
+        ),
+      );
+      const nextCursor = hasMore && users.length > 0 ? users[users.length - 1].uid : null;
+
+      res.status(200).json({ users, nextCursor, total: null });
+      return;
+    }
+
+    const snap = await usersCol.orderBy(FieldPath.documentId()).limit(2000).get();
+    const matched = snap.docs
+      .map((doc) =>
+        normalizeAdminUserRecord(
+          doc.id,
+          (doc.data() ?? {}) as Record<string, unknown>,
+          ADMIN_PROFILE_DEFAULTS,
+        ),
+      )
+      .filter((u) => matchesUserSearch(u, search));
+
+    const parsedOffset = cursor ? Number.parseInt(cursor, 10) : 0;
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+    const users = matched.slice(offset, offset + limit);
+    const nextCursor = offset + limit < matched.length ? String(offset + limit) : null;
+
+    res.status(200).json({ users, nextCursor, total: matched.length });
+  },
+);
+
+/**
+ * Updates a user's plan, quotas, AI model override, or disabled status.
+ * Requires Firebase Custom Claim `admin: true`.
+ * POST /adminUpdateUser
+ * Body: { uid, plan?, maxReports?, aiDailyLimit?, aiModel?, disabled? }
+ */
+export const adminUpdateUser = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST" && req.method !== "PATCH") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    const validation = validateAdminUpdateBody((req.body ?? {}) as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error, message: validation.message });
+      return;
+    }
+
+    const { uid, updates } = validation;
+    const db = getFirestore();
+    const userRef = db.collection("users").doc(uid);
+    const snap = await userRef.get();
+
+    const baseDefaults: Record<string, unknown> = {};
+    if (!snap.exists) {
+      try {
+        const authUser = await getAuth().getUser(uid);
+        const today = new Date().toISOString().slice(0, 10);
+        baseDefaults.plan = "free";
+        baseDefaults.maxReports = DEFAULT_FREE_MAX_REPORTS;
+        baseDefaults.reportsCount = 0;
+        baseDefaults.aiDailyLimit = DEFAULT_FREE_AI_DAILY_LIMIT;
+        baseDefaults.aiRequestsToday = 0;
+        baseDefaults.aiQuotaDate = today;
+        baseDefaults.aiTokensTotal = 0;
+        baseDefaults.createdAt = FieldValue.serverTimestamp();
+        if (authUser.email) {
+          baseDefaults.email = authUser.email;
+        }
+      } catch {
+        res.status(404).json({ error: "USER_NOT_FOUND", message: `User '${uid}' not found.` });
+        return;
+      }
+    }
+
+    const firestoreUpdates: Record<string, unknown> = {
+      ...baseDefaults,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (updates.plan !== undefined) firestoreUpdates.plan = updates.plan;
+    if (updates.maxReports !== undefined) firestoreUpdates.maxReports = updates.maxReports;
+    if (updates.aiDailyLimit !== undefined) firestoreUpdates.aiDailyLimit = updates.aiDailyLimit;
+    if (updates.disabled !== undefined) firestoreUpdates.disabled = updates.disabled;
+    if (updates.aiModel !== undefined) {
+      firestoreUpdates.aiModel =
+        updates.aiModel === null ? FieldValue.delete() : updates.aiModel;
+    }
+
+    await userRef.set(firestoreUpdates, { merge: true });
+
+    if (updates.disabled !== undefined) {
+      await getAuth()
+        .updateUser(uid, { disabled: updates.disabled })
+        .catch(() => {});
+    }
+
+    const updatedSnap = await userRef.get();
+    const user = normalizeAdminUserRecord(
+      uid,
+      (updatedSnap.data() ?? {}) as Record<string, unknown>,
+      ADMIN_PROFILE_DEFAULTS,
+    );
+
+    res.status(200).json({ updated: true, user });
   },
 );
