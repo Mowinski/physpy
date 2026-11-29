@@ -47,15 +47,22 @@ function ensureUvBinary(targetTriple, force = false) {
     execFileSync("curl", ["-fsSL", "-L", url, "-o", archivePath], { stdio: "inherit" });
 
     if (isWin) {
-      execFileSync(
-        "powershell",
-        [
-          "-NoProfile",
-          "-Command",
-          `Expand-Archive -Path '${archivePath}' -DestinationPath '${tmpDir}' -Force`,
-        ],
-        { stdio: "inherit" }
-      );
+      try {
+        execFileSync("tar", ["-xf", archivePath, "-C", tmpDir], { stdio: "inherit" });
+      } catch {
+        execFileSync(
+          "powershell",
+          [
+            "-NoProfile",
+            "-Command",
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:UV_ARCHIVE, $env:UV_DEST)",
+          ],
+          {
+            stdio: "inherit",
+            env: { ...process.env, UV_ARCHIVE: archivePath, UV_DEST: tmpDir },
+          }
+        );
+      }
       const extracted = path.join(tmpDir, "uv.exe");
       const nested = path.join(tmpDir, `uv-${triple}`, "uv.exe");
       const src = fs.existsSync(extracted) ? extracted : nested;
