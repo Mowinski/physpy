@@ -310,6 +310,7 @@ export interface LatexEditorOptions {
 interface StoredLatexConfig {
   buildOnSave: boolean;
   targetFile: string;
+  outputName: string;
   engine: LatexEngine;
   showPdf: boolean;
   wordWrap: boolean;
@@ -324,11 +325,19 @@ export class LatexEditorController {
   private readonly wrapCompartment = new Compartment();
 
   private readonly buildOnSaveCheck: HTMLInputElement;
+  private readonly btnConfig: HTMLButtonElement;
+  private readonly configDialog: HTMLDialogElement;
   private readonly targetInput: HTMLInputElement;
+  private readonly outputNameInput: HTMLInputElement;
   private readonly btnBrowseTarget: HTMLButtonElement;
   private readonly btnUseCurrent: HTMLButtonElement;
+  private readonly btnClearTarget: HTMLButtonElement;
+  private readonly btnConfigSave: HTMLButtonElement;
+  private readonly btnConfigCancel: HTMLButtonElement;
+  private readonly btnConfigClose: HTMLButtonElement;
   private readonly engineSelect: HTMLSelectElement;
   private readonly btnBuild: HTMLButtonElement;
+  private readonly btnClean: HTMLButtonElement;
   private readonly btnToggleWrap: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
@@ -380,17 +389,44 @@ export class LatexEditorController {
     bosSpan.textContent = "Rebuild on Save";
     buildOnSaveLabel.append(this.buildOnSaveCheck, bosSpan);
 
-    const targetGroup = document.createElement("div");
-    targetGroup.className = "latex-target-group";
-    const targetLabel = document.createElement("span");
-    targetLabel.className = "latex-toolbar-label";
-    targetLabel.textContent = "Target .tex:";
+    this.btnConfig = document.createElement("button");
+    this.btnConfig.type = "button";
+    this.btnConfig.className = "latex-small-btn";
+    this.btnConfig.title = "Configure target .tex file and output PDF name";
+
+    this.configDialog = document.createElement("dialog");
+    this.configDialog.className = "matrix-modal latex-config-modal";
+
+    const modalHeader = document.createElement("div");
+    modalHeader.className = "matrix-modal-header";
+    const modalTitle = document.createElement("div");
+    modalTitle.className = "matrix-modal-title";
+    modalTitle.textContent = "⚙️ LaTeX Build Configuration";
+    this.btnConfigClose = document.createElement("button");
+    this.btnConfigClose.type = "button";
+    this.btnConfigClose.className = "latex-small-btn";
+    this.btnConfigClose.textContent = "✕";
+    this.btnConfigClose.title = "Close";
+    modalHeader.append(modalTitle, this.btnConfigClose);
+
+    const modalBody = document.createElement("div");
+    modalBody.className = "latex-config-body";
+
+    const targetField = document.createElement("div");
+    targetField.className = "latex-config-field";
+    const targetLabel = document.createElement("label");
+    targetLabel.className = "latex-config-label";
+    targetLabel.textContent = "Target .tex file";
+    const targetHint = document.createElement("div");
+    targetHint.className = "latex-config-hint";
+    targetHint.textContent =
+      "Which .tex file to compile. Leave empty to compile the currently open .tex file.";
+    const targetRow = document.createElement("div");
+    targetRow.className = "latex-config-row";
     this.targetInput = document.createElement("input");
     this.targetInput.type = "text";
-    this.targetInput.className = "latex-target-input";
+    this.targetInput.className = "latex-target-input latex-config-input";
     this.targetInput.placeholder = "Current file (or e.g. main.tex)";
-    this.targetInput.title =
-      "Which .tex file to compile on save. Leave empty to compile the currently open .tex file, or specify a root file (e.g. main.tex).";
     this.targetInput.value = savedCfg.targetFile;
     this.targetInput.spellcheck = false;
 
@@ -406,7 +442,52 @@ export class LatexEditorController {
     this.btnBrowseTarget.textContent = "📂 Browse…";
     this.btnBrowseTarget.title = "Choose which .tex file is compiled on every save";
 
-    targetGroup.append(targetLabel, this.targetInput, this.btnUseCurrent, this.btnBrowseTarget);
+    this.btnClearTarget = document.createElement("button");
+    this.btnClearTarget.type = "button";
+    this.btnClearTarget.className = "latex-small-btn";
+    this.btnClearTarget.textContent = "Reset";
+    this.btnClearTarget.title = "Use the currently open .tex file";
+
+    targetRow.append(
+      this.targetInput,
+      this.btnUseCurrent,
+      this.btnBrowseTarget,
+      this.btnClearTarget,
+    );
+    targetField.append(targetLabel, targetHint, targetRow);
+
+    const outputField = document.createElement("div");
+    outputField.className = "latex-config-field";
+    const outputLabel = document.createElement("label");
+    outputLabel.className = "latex-config-label";
+    outputLabel.textContent = "Output PDF name";
+    const outputHint = document.createElement("div");
+    outputHint.className = "latex-config-hint";
+    outputHint.textContent =
+      "Optional output filename (without .pdf). Leave empty to use the target file's name.";
+    this.outputNameInput = document.createElement("input");
+    this.outputNameInput.type = "text";
+    this.outputNameInput.className = "latex-target-input latex-config-input";
+    this.outputNameInput.placeholder = "Same as target (e.g. report)";
+    this.outputNameInput.value = savedCfg.outputName;
+    this.outputNameInput.spellcheck = false;
+    outputField.append(outputLabel, outputHint, this.outputNameInput);
+
+    modalBody.append(targetField, outputField);
+
+    const modalActions = document.createElement("div");
+    modalActions.className = "matrix-modal-actions";
+    this.btnConfigCancel = document.createElement("button");
+    this.btnConfigCancel.type = "button";
+    this.btnConfigCancel.textContent = "Cancel";
+    this.btnConfigSave = document.createElement("button");
+    this.btnConfigSave.type = "button";
+    this.btnConfigSave.className = "primary";
+    this.btnConfigSave.textContent = "Save";
+    modalActions.append(this.btnConfigCancel, this.btnConfigSave);
+
+    this.configDialog.append(modalHeader, modalBody, modalActions);
+    this.updateConfigButtonLabel();
 
     const engineGroup = document.createElement("label");
     engineGroup.className = "csv-toolbar-field";
@@ -427,6 +508,13 @@ export class LatexEditorController {
     this.btnBuild.className = "primary";
     this.btnBuild.textContent = "▶ Build PDF";
     this.btnBuild.title = "Save and compile the target .tex file now (Cmd+Enter)";
+
+    this.btnClean = document.createElement("button");
+    this.btnClean.type = "button";
+    this.btnClean.className = "latex-small-btn";
+    this.btnClean.textContent = "🧹 Clean";
+    this.btnClean.title =
+      "Remove LaTeX auxiliary/cache files (.aux, .fdb_latexmk, .bbl, *-SAVE-ERROR) without deleting PDF or sources";
 
     this.buildBadgeEl = document.createElement("span");
     this.buildBadgeEl.className = "latex-build-badge";
@@ -461,9 +549,10 @@ export class LatexEditorController {
 
     toolbar.append(
       buildOnSaveLabel,
-      targetGroup,
+      this.btnConfig,
       engineGroup,
       this.btnBuild,
+      this.btnClean,
       this.buildBadgeEl,
       spacer,
       this.btnToggleWrap,
@@ -581,7 +670,7 @@ export class LatexEditorController {
     this.logPre.hidden = true;
     this.logDrawer.append(logHeader, this.logTableWrap, this.logPre);
 
-    this.root.append(toolbar, splitWrap, this.logDrawer);
+    this.root.append(toolbar, splitWrap, this.logDrawer, this.configDialog);
 
     const extensions: Extension[] = [
       keymap.of([
@@ -648,12 +737,63 @@ export class LatexEditorController {
       this.saveStoredConfig();
     });
 
-    this.targetInput.addEventListener("change", () => {
+    this.engineSelect.addEventListener("change", () => {
       this.saveStoredConfig();
     });
 
-    this.engineSelect.addEventListener("change", () => {
+    let prevTarget = "";
+    let prevOutput = "";
+    const openConfigModal = () => {
+      prevTarget = this.targetInput.value;
+      prevOutput = this.outputNameInput.value;
+      this.configDialog.showModal();
+      this.targetInput.focus();
+    };
+    const cancelConfigModal = () => {
+      this.targetInput.value = prevTarget;
+      this.outputNameInput.value = prevOutput;
+      if (this.configDialog.open) {
+        this.configDialog.close();
+      }
+    };
+    const saveConfigModal = () => {
+      const nextTarget = this.targetInput.value.trim();
+      const nextOutput = this.outputNameInput.value.trim();
+      this.targetInput.value = nextTarget;
+      this.outputNameInput.value = nextOutput;
       this.saveStoredConfig();
+      this.updateConfigButtonLabel();
+      if (this.configDialog.open) {
+        this.configDialog.close();
+      }
+      if (nextTarget !== prevTarget.trim() || nextOutput !== prevOutput.trim()) {
+        void this.tryLoadExistingPdfPreview();
+      }
+      const summary = nextOutput
+        ? `${nextTarget || "current .tex"} → ${this.normalizePdfName(nextOutput)}`
+        : nextTarget || "current .tex";
+      this.opts.setStatus(`LaTeX build config saved: ${summary}`);
+    };
+
+    this.btnConfig.addEventListener("click", openConfigModal);
+    this.btnConfigCancel.addEventListener("click", cancelConfigModal);
+    this.btnConfigClose.addEventListener("click", cancelConfigModal);
+    this.configDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      cancelConfigModal();
+    });
+    this.btnConfigSave.addEventListener("click", saveConfigModal);
+    for (const input of [this.targetInput, this.outputNameInput]) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveConfigModal();
+        }
+      });
+    }
+
+    this.btnClearTarget.addEventListener("click", () => {
+      this.targetInput.value = "";
     });
 
     this.btnUseCurrent.addEventListener("click", async () => {
@@ -669,8 +809,6 @@ export class LatexEditorController {
       } else {
         this.targetInput.value = this.currentFilePath;
       }
-      this.saveStoredConfig();
-      this.opts.setStatus(`Pinned LaTeX build target to ${this.targetInput.value}`);
     });
 
     this.btnBrowseTarget.addEventListener("click", async () => {
@@ -690,12 +828,14 @@ export class LatexEditorController {
       } else {
         this.targetInput.value = picked;
       }
-      this.saveStoredConfig();
-      this.opts.setStatus(`Set LaTeX build target on save: ${this.targetInput.value}`);
     });
 
     this.btnBuild.addEventListener("click", () => {
       void this.saveAndBuildNow();
+    });
+
+    this.btnClean.addEventListener("click", () => {
+      void this.cleanAuxFiles();
     });
 
     this.btnToggleWrap.addEventListener("click", () => {
@@ -733,6 +873,7 @@ export class LatexEditorController {
         return {
           buildOnSave: parsed.buildOnSave !== false,
           targetFile: typeof parsed.targetFile === "string" ? parsed.targetFile : "",
+          outputName: typeof parsed.outputName === "string" ? parsed.outputName : "",
           engine:
             parsed.engine === "xelatex" ||
             parsed.engine === "lualatex" ||
@@ -749,6 +890,7 @@ export class LatexEditorController {
     return {
       buildOnSave: true,
       targetFile: "",
+      outputName: "",
       engine: "pdflatex",
       showPdf: true,
       wordWrap: true,
@@ -760,6 +902,7 @@ export class LatexEditorController {
       const cfg: StoredLatexConfig = {
         buildOnSave: this.buildOnSaveCheck.checked,
         targetFile: this.targetInput.value.trim(),
+        outputName: this.outputNameInput.value.trim(),
         engine: (this.engineSelect.value as LatexEngine) || "pdflatex",
         showPdf: !this.pdfPane.hidden,
         wordWrap: this.wordWrapEnabled,
@@ -768,6 +911,20 @@ export class LatexEditorController {
     } catch {
       // Ignore storage errors
     }
+  }
+
+  private normalizePdfName(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    return /\.pdf$/i.test(trimmed) ? trimmed : `${trimmed}.pdf`;
+  }
+
+  private updateConfigButtonLabel(): void {
+    const target = this.targetInput.value.trim();
+    const output = this.outputNameInput.value.trim();
+    const targetLabel = target ? target.split(/[\\/]/).pop() || target : "Current .tex";
+    const outputLabel = output ? ` → ${this.normalizePdfName(output)}` : "";
+    this.btnConfig.textContent = `⚙️ ${targetLabel}${outputLabel}`;
   }
 
   public load(content: string, opts: { path: string | null; dirty: boolean }): void {
@@ -820,14 +977,30 @@ export class LatexEditorController {
     return fallbackPath ?? this.currentFilePath;
   }
 
+  private resolveBaseDir(fallbackFilePath?: string | null): string | null {
+    const filePath = fallbackFilePath ?? this.currentFilePath;
+    return (
+      this.opts.getWorkspaceDir() ??
+      (filePath ? filePath.replace(/[\\/][^\\/]+$/, "") : null)
+    );
+  }
+
+  private resolveOutputPdfPath(target: string): string {
+    const output = this.outputNameInput.value.trim();
+    if (!output) {
+      return target.replace(/\.tex$/i, ".pdf");
+    }
+    const pdfName = this.normalizePdfName(output);
+    const sepIdx = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
+    return sepIdx >= 0 ? `${target.slice(0, sepIdx + 1)}${pdfName}` : pdfName;
+  }
+
   private async tryLoadExistingPdfPreview(): Promise<void> {
     if (!backend.inTauri) return;
     const target = this.resolveTargetPath(this.currentFilePath);
     if (!target || !/\.tex$/i.test(target)) return;
-    const pdfCandidate = target.replace(/\.tex$/i, ".pdf");
-    const baseDir =
-      this.opts.getWorkspaceDir() ??
-      (this.currentFilePath ? this.currentFilePath.replace(/[\\/][^\\/]+$/, "") : null);
+    const pdfCandidate = this.resolveOutputPdfPath(target);
+    const baseDir = this.resolveBaseDir();
     try {
       const bytes = await backend.readBinaryFile(pdfCandidate, baseDir);
       this.showPdfBytes(bytes, pdfCandidate.split(/[\\/]/).pop() || "output.pdf");
@@ -963,6 +1136,34 @@ export class LatexEditorController {
     }
   }
 
+  public async cleanAuxFiles(): Promise<void> {
+    if (!backend.inTauri || this.isBuilding) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    if (!target) {
+      this.opts.setStatus("Open or specify a target .tex file first.");
+      return;
+    }
+
+    const baseDir = this.resolveBaseDir();
+    const outputName = this.outputNameInput.value.trim() || null;
+    this.btnClean.disabled = true;
+    try {
+      const res = await backend.cleanLatex(target, baseDir, outputName);
+      const shortTarget = res.resolved_target.split(/[\\/]/).pop() || target;
+      if (res.removed.length > 0) {
+        this.opts.setStatus(
+          `Cleaned ${res.removed.length} LaTeX auxiliary file(s) for ${shortTarget}`,
+        );
+      } else {
+        this.opts.setStatus(`No LaTeX auxiliary files to clean for ${shortTarget}`);
+      }
+    } catch (err) {
+      this.opts.setStatus(`LaTeX clean failed: ${String(err)}`);
+    } finally {
+      this.btnClean.disabled = false;
+    }
+  }
+
   public async triggerBuild(savedFilePath?: string | null): Promise<void> {
     if (!backend.inTauri || this.isBuilding) return;
     const target = this.resolveTargetPath(savedFilePath ?? this.currentFilePath);
@@ -971,14 +1172,9 @@ export class LatexEditorController {
       return;
     }
 
-    const baseDir =
-      this.opts.getWorkspaceDir() ??
-      (savedFilePath
-        ? savedFilePath.replace(/[\\/][^\\/]+$/, "")
-        : this.currentFilePath
-          ? this.currentFilePath.replace(/[\\/][^\\/]+$/, "")
-          : null);
+    const baseDir = this.resolveBaseDir(savedFilePath);
     const engine = (this.engineSelect.value as LatexEngine) || "pdflatex";
+    const outputName = this.outputNameInput.value.trim() || null;
 
     this.isBuilding = true;
     this.btnBuild.disabled = true;
@@ -988,7 +1184,7 @@ export class LatexEditorController {
     this.buildBadgeEl.textContent = `Building ${target.split(/[\\/]/).pop()}…`;
 
     try {
-      const res = await backend.buildLatex(target, baseDir, engine);
+      const res = await backend.buildLatex(target, baseDir, engine, outputName);
       this.renderBuildLog(res.log || "", !res.success);
       if (res.success) {
         this.buildBadgeEl.className = "latex-build-badge is-ok";

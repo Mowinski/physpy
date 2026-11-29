@@ -143,6 +143,11 @@ export interface LatexBuildResult {
   resolved_target: string;
 }
 
+export interface LatexCleanResult {
+  removed: string[];
+  resolved_target: string;
+}
+
 export interface AiAssistResult {
   code: string;
   explanation?: string;
@@ -609,11 +614,24 @@ export const buildLatex = (
   targetPath: string,
   baseDir?: string | null,
   engine?: string,
+  outputName?: string | null,
 ) =>
   invoke<LatexBuildResult>("build_latex", {
     targetPath,
     baseDir: baseDir ?? null,
     engine: engine ?? "pdflatex",
+    outputName: outputName?.trim() || null,
+  });
+
+export const cleanLatex = (
+  targetPath: string,
+  baseDir?: string | null,
+  outputName?: string | null,
+) =>
+  invoke<LatexCleanResult>("clean_latex", {
+    targetPath,
+    baseDir: baseDir ?? null,
+    outputName: outputName?.trim() || null,
   });
 
 export async function pickLatexTargetFile(defaultDir?: string | null): Promise<string | null> {
