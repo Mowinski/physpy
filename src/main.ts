@@ -6,12 +6,14 @@ import { EditorView } from "@codemirror/view";
 import demo from "../examples/demo.ppy?raw";
 import * as backend from "./backend";
 import {
+  clearFindHighlights,
   createEditor,
   createViewer,
   reconfigureEditorCodeMode,
   reconfigureEditorIndent,
   setDebugLine,
   setDoc,
+  setFindHighlights,
   setGlobalIndentConfig,
   type VariableHoverInfo,
 } from "./editor/setup";
@@ -7778,7 +7780,8 @@ function renderOutline(): void {
 }
 
 interface GlobalMatch {
-  cell: CellState;
+  cell?: CellState;
+  view: EditorView;
   from: number;
   to: number;
 }
@@ -7787,6 +7790,48 @@ let findCaseSensitive = false;
 let findMatches: GlobalMatch[] = [];
 let findActiveIdx = -1;
 
+function syncGlobalFindHighlights(): void {
+  const byView = new Map<EditorView, { from: number; to: number; active: boolean }[]>();
+  findMatches.forEach((m, idx) => {
+    const arr = byView.get(m.view) ?? [];
+    arr.push({ from: m.from, to: m.to, active: idx === findActiveIdx });
+    byView.set(m.view, arr);
+  });
+
+  const allViews = new Set<EditorView>();
+  for (const c of cells) {
+    if (c.kind !== "media") allViews.add(c.view);
+  }
+  if (latexEditor) {
+    allViews.add(latexEditor.getEditorView());
+  }
+
+  for (const view of allViews) {
+    const ranges = byView.get(view);
+    if (ranges && ranges.length > 0) {
+      setFindHighlights(view, ranges);
+    } else {
+      clearFindHighlights(view);
+    }
+  }
+}
+
+function collectMatchesInView(
+  view: EditorView,
+  needle: string,
+  cell?: CellState,
+): void {
+  const doc = view.state.doc.toString();
+  const haystack = findCaseSensitive ? doc : doc.toLowerCase();
+  let idx = 0;
+  while (idx <= haystack.length - needle.length) {
+    const hit = haystack.indexOf(needle, idx);
+    if (hit === -1) break;
+    findMatches.push({ cell, view, from: hit, to: hit + needle.length });
+    idx = hit + Math.max(1, needle.length);
+  }
+}
+
 function computeGlobalFindMatches(): void {
   const query = $<HTMLInputElement>("global-find-input").value;
   const statusEl = $<HTMLSpanElement>("global-find-status");
@@ -7794,20 +7839,18 @@ function computeGlobalFindMatches(): void {
   if (!query) {
     findActiveIdx = -1;
     statusEl.textContent = "0 / 0";
+    syncGlobalFindHighlights();
     return;
   }
 
   const needle = findCaseSensitive ? query : query.toLowerCase();
-  for (const c of cells) {
-    if (c.kind === "media") continue;
-    const doc = c.view.state.doc.toString();
-    const haystack = findCaseSensitive ? doc : doc.toLowerCase();
-    let idx = 0;
-    while (idx <= haystack.length - needle.length) {
-      const hit = haystack.indexOf(needle, idx);
-      if (hit === -1) break;
-      findMatches.push({ cell: c, from: hit, to: hit + needle.length });
-      idx = hit + Math.max(1, needle.length);
+  const curTab = activeTab();
+  if (curTab?.kind === "latex" && latexEditor) {
+    collectMatchesInView(latexEditor.getEditorView(), needle);
+  } else {
+    for (const c of cells) {
+      if (c.kind === "media") continue;
+      collectMatchesInView(c.view, needle, c);
     }
   }
 
@@ -7820,6 +7863,7 @@ function computeGlobalFindMatches(): void {
     }
     statusEl.textContent = `${findActiveIdx + 1} / ${findMatches.length}`;
   }
+  syncGlobalFindHighlights();
 }
 
 function jumpToGlobalMatch(index: number, focusEditor = false): void {
@@ -7827,26 +7871,35 @@ function jumpToGlobalMatch(index: number, focusEditor = false): void {
   findActiveIdx = ((index % findMatches.length) + findMatches.length) % findMatches.length;
   const match = findMatches[findActiveIdx];
   $<HTMLSpanElement>("global-find-status").textContent = `${findActiveIdx + 1} / ${findMatches.length}`;
+  syncGlobalFindHighlights();
 
-  if (match.cell.collapseMode !== "expanded") {
-    setCellCollapseMode(match.cell, "expanded");
+  if (match.cell) {
+    if (match.cell.collapseMode !== "expanded") {
+      setCellCollapseMode(match.cell, "expanded");
+    }
+    if (match.cell.kind === "markdown" && !match.cell.mdEditing) {
+      match.cell.mdEditing = true;
+      applyCellKindUI(match.cell);
+    }
+    match.cell.el.scrollIntoView({ behavior: "smooth", block: "center" });
   }
-  if (match.cell.kind === "markdown" && !match.cell.mdEditing) {
-    match.cell.mdEditing = true;
-    applyCellKindUI(match.cell);
-  }
-  match.cell.el.scrollIntoView({ behavior: "smooth", block: "center" });
-  match.cell.view.dispatch({
+  match.view.dispatch({
     selection: { anchor: match.from, head: match.to },
     scrollIntoView: true,
   });
   if (focusEditor) {
-    match.cell.view.focus();
+    match.view.focus();
   }
 }
 
+function closeGlobalFindBar(): void {
+  $("global-find-bar").hidden = true;
+  findMatches = [];
+  findActiveIdx = -1;
+  syncGlobalFindHighlights();
+}
+
 function initGlobalFindBar(): void {
-  const bar = $("global-find-bar");
   const findInput = $<HTMLInputElement>("global-find-input");
   const replaceRow = $("global-replace-row");
   const replaceInput = $<HTMLInputElement>("global-replace-input");
@@ -7871,14 +7924,14 @@ function initGlobalFindBar(): void {
       jumpToGlobalMatch(e.shiftKey ? findActiveIdx - 1 : findActiveIdx + 1, false);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      bar.hidden = true;
+      closeGlobalFindBar();
     }
   });
 
   replaceInput.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      bar.hidden = true;
+      closeGlobalFindBar();
     }
   });
 
@@ -7902,7 +7955,7 @@ function initGlobalFindBar(): void {
     if (findMatches.length === 0 || findActiveIdx < 0) return;
     const match = findMatches[findActiveIdx];
     const replacement = replaceInput.value;
-    match.cell.view.dispatch({
+    match.view.dispatch({
       changes: { from: match.from, to: match.to, insert: replacement },
     });
     markDirty();
@@ -7919,25 +7972,25 @@ function initGlobalFindBar(): void {
     if (findMatches.length === 0) return;
 
     const replacement = replaceInput.value;
-    const byCell = new Map<CellState, GlobalMatch[]>();
+    const byView = new Map<EditorView, GlobalMatch[]>();
     for (const m of findMatches) {
-      const arr = byCell.get(m.cell) ?? [];
+      const arr = byView.get(m.view) ?? [];
       arr.push(m);
-      byCell.set(m.cell, arr);
+      byView.set(m.view, arr);
     }
     const count = findMatches.length;
-    for (const [c, list] of byCell) {
-      c.view.dispatch({
+    for (const [view, list] of byView) {
+      view.dispatch({
         changes: list.map((m) => ({ from: m.from, to: m.to, insert: replacement })),
       });
     }
     markDirty();
     computeGlobalFindMatches();
-    setStatus(`Replaced ${count} occurrence(s) across ${byCell.size} cell(s)`);
+    setStatus(`Replaced ${count} occurrence(s)`);
   });
 
   btnClose.addEventListener("click", () => {
-    bar.hidden = true;
+    closeGlobalFindBar();
   });
 }
 initGlobalFindBar();
