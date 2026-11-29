@@ -9578,6 +9578,19 @@ function renderAiChatPane(): void {
       }
       card.append(meta);
 
+      if (msg.role === "user" && msg.attachedFiles && msg.attachedFiles.length > 0) {
+        const msgFilesEl = document.createElement("div");
+        msgFilesEl.className = "ai-chat-msg-attachments";
+        for (const fileLabel of msg.attachedFiles) {
+          const badge = document.createElement("span");
+          badge.className = "ai-chat-msg-file-badge";
+          badge.textContent = `📎 ${fileLabel}`;
+          badge.title = fileLabel;
+          msgFilesEl.append(badge);
+        }
+        card.append(msgFilesEl);
+      }
+
       const body = document.createElement("div");
       body.className = "ai-chat-msg-body";
       if (msg.role === "user") {
@@ -9753,7 +9766,15 @@ async function sendAiChatMessage(): Promise<void> {
     session.title = text.length > 26 ? text.slice(0, 25) + "…" : text;
   }
 
-  session.messages.push({ role: "user", content: text });
+  const attachedDescriptors = getSessionAttachedDescriptors(session);
+  session.messages.push({
+    role: "user",
+    content: text,
+    attachedFiles:
+      attachedDescriptors.length > 0
+        ? attachedDescriptors.map((d) => d.displayPath)
+        : undefined,
+  });
   inputEl.value = "";
   aiChatBusy = true;
   statusEl.textContent = "Thinking…";
@@ -9768,7 +9789,6 @@ async function sendAiChatMessage(): Promise<void> {
           .join("\n\n")
       : "";
     const exportsPayload = includeCtx ? { ...sessionRuntimeExports } : {};
-    const attachedDescriptors = getSessionAttachedDescriptors(session);
     const contextFiles: AiChatContextFile[] = [];
     for (const desc of attachedDescriptors) {
       try {

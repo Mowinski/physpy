@@ -155,6 +155,7 @@ export interface AiAssistResult {
 export interface AiChatMessage {
   role: "user" | "assistant";
   content: string;
+  attachedFiles?: string[];
   input_tokens?: number | null;
   output_tokens?: number | null;
   model?: string;

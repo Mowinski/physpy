@@ -4591,6 +4591,28 @@ dialog.matrix-modal::backdrop {
   color: #61afef;
 }
 
+.ai-chat-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.ai-chat-msg-file-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #232a36;
+  border: 1px solid #3b475c;
+  color: #cdd6f4;
+  font-size: 10.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ai-chat-msg-body p {
   margin: 0 0 6px 0;
 }
