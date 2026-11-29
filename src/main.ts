@@ -53,6 +53,7 @@ import {
   PushToTalkRecorder,
   extractNotebookDictionary,
   transcribeAndRefineVoice,
+  transcribeAudioToText,
   type VoiceSttEngine,
 } from "./voicePtt";
 import {
@@ -4744,6 +4745,12 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   const aiTokenEstEl = document.createElement("span");
   aiTokenEstEl.className = "cell-ai-token-est";
 
+  const btnAiVoice = document.createElement("button");
+  btnAiVoice.type = "button";
+  btnAiVoice.className = "cell-btn cell-ai-voice-btn";
+  btnAiVoice.textContent = "🎙️";
+  btnAiVoice.title = "Hold to Speak (Push-to-Talk into prompt)";
+
   const btnAiGenerate = document.createElement("button");
   btnAiGenerate.type = "button";
   btnAiGenerate.className = "cell-btn run cell-ai-generate";
@@ -4760,6 +4767,7 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
     aiPromptInput,
     aiContextLabel,
     aiTokenEstEl,
+    btnAiVoice,
     btnAiGenerate,
     btnAiClose,
   );
@@ -5256,6 +5264,90 @@ const CHECK_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="no
   btnAi.addEventListener("click", () => openAiPanel());
   btnAiClose.addEventListener("click", () => openAiPanel(false));
   btnAiGenerate.addEventListener("click", () => void runAiRequest());
+
+  const cellVoiceRecorder = new PushToTalkRecorder();
+  let cellVoiceBusy = false;
+
+  const stopCellVoiceDictation = async () => {
+    btnAiVoice.classList.remove("recording");
+    if (!cellVoiceRecorder.isRecording) return;
+    cellVoiceBusy = true;
+    btnAiVoice.disabled = true;
+    aiStatusBar.hidden = false;
+    aiStatusBar.className = "cell-ai-status loading";
+    aiStatusBar.textContent = "Transcribing voice…";
+    try {
+      const audio = await cellVoiceRecorder.stop();
+      if (audio.blob.size < 128) {
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = "Recording was too short. Hold 🎙️ while speaking.";
+        return;
+      }
+      const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+      const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+      const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
+      const codeSources = cells
+        .filter((c) => c.kind === "code")
+        .map((c) => c.view.state.doc.toString());
+      const dictionaryTerms = extractNotebookDictionary(
+        codeSources,
+        Object.keys(sessionRuntimeExports),
+      );
+      const res = await transcribeAudioToText({
+        audio,
+        sttEngine,
+        cloudFallback,
+        whisperModelPath,
+        dictionaryTerms,
+        hasActiveCell: true,
+        activeCellPreview: state.view.state.doc.toString().slice(0, 400),
+      });
+      const existing = aiPromptInput.value.trim();
+      aiPromptInput.value = existing ? `${existing} ${res.transcript}` : res.transcript;
+      aiPromptInput.style.height = "auto";
+      aiPromptInput.style.height = `${Math.min(120, Math.max(30, aiPromptInput.scrollHeight))}px`;
+      updateAiTokenEstimate();
+      aiStatusBar.className = "cell-ai-status";
+      aiStatusBar.textContent = `Dictated (${res.sttEngineUsed}) — review or press Enter to generate.`;
+      aiPromptInput.focus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== "RECORDING_CANCELLED") {
+        aiStatusBar.hidden = false;
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = msg;
+      }
+    } finally {
+      cellVoiceBusy = false;
+      btnAiVoice.disabled = false;
+    }
+  };
+
+  btnAiVoice.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || cellVoiceBusy || cellVoiceRecorder.isRecording) return;
+    e.preventDefault();
+    btnAiVoice.classList.add("recording");
+    aiStatusBar.hidden = false;
+    aiStatusBar.className = "cell-ai-status loading";
+    aiStatusBar.textContent = "Listening… (release 🎙️ to transcribe)";
+    void cellVoiceRecorder
+      .start(() => {
+        void stopCellVoiceDictation();
+      })
+      .catch((err) => {
+        btnAiVoice.classList.remove("recording");
+        aiStatusBar.className = "cell-ai-status error";
+        aiStatusBar.textContent = err instanceof Error ? err.message : String(err);
+      });
+  });
+
+  const releaseCellVoice = () => {
+    if (cellVoiceRecorder.isRecording) {
+      void stopCellVoiceDictation();
+    }
+  };
+  btnAiVoice.addEventListener("pointerup", releaseCellVoice);
+  btnAiVoice.addEventListener("pointercancel", releaseCellVoice);
   aiContextCheck.addEventListener("change", () => updateAiTokenEstimate());
   aiPromptInput.addEventListener("input", () => {
     aiPromptInput.style.height = "auto";

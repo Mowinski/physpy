@@ -5487,7 +5487,8 @@ dialog.matrix-modal::backdrop {
 }
 
 /* Voice Push-to-Talk */
-.voice-ptt-btn.recording {
+.voice-ptt-btn.recording,
+.cell-ai-voice-btn.recording {
   background: rgba(224, 108, 117, 0.22);
   border-color: #e06c75;
   color: #ff8e97;

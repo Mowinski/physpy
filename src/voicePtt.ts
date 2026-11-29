@@ -314,6 +314,74 @@ export interface VoiceRefinePipelineResult {
   totalTokens: number | null;
 }
 
+export interface VoiceDictateResult {
+  transcript: string;
+  sttEngineUsed: string;
+}
+
+/**
+ * Transcribes recorded audio to text for direct insertion into a prompt input.
+ * Uses local STT first when configured (`local` or `auto`), falling back to
+ * Cloud STT (`callCloudVoiceRefine`) only if local STT is unavailable and fallback is enabled.
+ */
+export async function transcribeAudioToText(params: {
+  audio: RecordedAudio;
+  sttEngine: VoiceSttEngine;
+  cloudFallback: boolean;
+  whisperModelPath?: string;
+  dictionaryTerms: string[];
+  hasActiveCell: boolean;
+  activeCellPreview?: string;
+}): Promise<VoiceDictateResult> {
+  const { audio, sttEngine, cloudFallback, whisperModelPath, dictionaryTerms, hasActiveCell, activeCellPreview } =
+    params;
+
+  let localErr: unknown = null;
+
+  if (sttEngine === "local" || sttEngine === "auto") {
+    try {
+      const buf = new Uint8Array(await audio.blob.arrayBuffer());
+      const localRes = await transcribeAudioLocal({
+        audioBytes: buf,
+        mimeType: audio.mimeType,
+        dictionaryTerms,
+        whisperModelPath,
+      });
+      if (localRes.transcript.trim()) {
+        return {
+          transcript: localRes.transcript.trim(),
+          sttEngineUsed: localRes.engine,
+        };
+      }
+    } catch (err) {
+      localErr = err;
+      if (sttEngine === "local" && !cloudFallback) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    }
+  }
+
+  if (sttEngine === "local" && !cloudFallback) {
+    throw localErr instanceof Error
+      ? localErr
+      : new Error("Local STT did not return a transcript.");
+  }
+
+  const audioBase64 = await blobToBase64(audio.blob);
+  const refined = await callCloudVoiceRefine({
+    audioBase64,
+    audioMimeType: audio.mimeType,
+    dictionaryTerms,
+    hasActiveCell,
+    activeCellPreview,
+  });
+
+  return {
+    transcript: refined.refinedPrompt || refined.transcript,
+    sttEngineUsed: "cloud (Gemini)",
+  };
+}
+
 export async function transcribeAndRefineVoice(
   params: VoiceRefinePipelineParams,
 ): Promise<VoiceRefinePipelineResult> {

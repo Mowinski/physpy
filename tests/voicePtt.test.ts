@@ -7,6 +7,7 @@ import {
   extractNotebookDictionary,
   formatMicrophoneError,
   transcribeAndRefineVoice,
+  transcribeAudioToText,
   type RecordedAudio,
 } from "../src/voicePtt";
 
@@ -167,5 +168,32 @@ describe("voicePtt helpers", () => {
         hasActiveCell: true,
       }),
     ).rejects.toThrow(/Cannot reach PhysPy Cloud.*cloudVoiceRefine/);
+  });
+
+  it("transcribeAudioToText uses local STT without calling Cloud when local succeeds", async () => {
+    const localSpy = vi.spyOn(backend, "transcribeAudioLocal").mockResolvedValue({
+      transcript: "oblicz lepkość cieczy",
+      engine: "whisper.cpp (whisper-cli)",
+    });
+    const cloudSpy = vi.spyOn(firebaseCloud, "callCloudVoiceRefine");
+
+    const audio: RecordedAudio = {
+      blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/webm" }),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    };
+
+    const res = await transcribeAudioToText({
+      audio,
+      sttEngine: "auto",
+      cloudFallback: true,
+      dictionaryTerms: ["eta"],
+      hasActiveCell: true,
+    });
+
+    expect(localSpy).toHaveBeenCalledOnce();
+    expect(cloudSpy).not.toHaveBeenCalled();
+    expect(res.transcript).toBe("oblicz lepkość cieczy");
+    expect(res.sttEngineUsed).toBe("whisper.cpp (whisper-cli)");
   });
 });
