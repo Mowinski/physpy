@@ -1,6 +1,6 @@
 {
   "name": "physpy-editor",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "PhysPy: Python editor with physics notation (Tauri + CodeMirror)",
   "scripts": {
     "dev": "vite",
