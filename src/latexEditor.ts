@@ -329,6 +329,7 @@ export class LatexEditorController {
   private readonly btnUseCurrent: HTMLButtonElement;
   private readonly engineSelect: HTMLSelectElement;
   private readonly btnBuild: HTMLButtonElement;
+  private readonly btnClean: HTMLButtonElement;
   private readonly btnToggleWrap: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
@@ -428,6 +429,13 @@ export class LatexEditorController {
     this.btnBuild.textContent = "▶ Build PDF";
     this.btnBuild.title = "Save and compile the target .tex file now (Cmd+Enter)";
 
+    this.btnClean = document.createElement("button");
+    this.btnClean.type = "button";
+    this.btnClean.className = "latex-small-btn";
+    this.btnClean.textContent = "🧹 Clean";
+    this.btnClean.title =
+      "Remove LaTeX auxiliary/cache files (.aux, .fdb_latexmk, .bbl, *-SAVE-ERROR) without deleting PDF or sources";
+
     this.buildBadgeEl = document.createElement("span");
     this.buildBadgeEl.className = "latex-build-badge";
     this.buildBadgeEl.hidden = true;
@@ -464,6 +472,7 @@ export class LatexEditorController {
       targetGroup,
       engineGroup,
       this.btnBuild,
+      this.btnClean,
       this.buildBadgeEl,
       spacer,
       this.btnToggleWrap,
@@ -698,6 +707,10 @@ export class LatexEditorController {
       void this.saveAndBuildNow();
     });
 
+    this.btnClean.addEventListener("click", () => {
+      void this.cleanAuxFiles();
+    });
+
     this.btnToggleWrap.addEventListener("click", () => {
       this.wordWrapEnabled = !this.wordWrapEnabled;
       this.btnToggleWrap.classList.toggle("is-active", this.wordWrapEnabled);
@@ -820,14 +833,20 @@ export class LatexEditorController {
     return fallbackPath ?? this.currentFilePath;
   }
 
+  private resolveBaseDir(fallbackFilePath?: string | null): string | null {
+    const filePath = fallbackFilePath ?? this.currentFilePath;
+    return (
+      this.opts.getWorkspaceDir() ??
+      (filePath ? filePath.replace(/[\\/][^\\/]+$/, "") : null)
+    );
+  }
+
   private async tryLoadExistingPdfPreview(): Promise<void> {
     if (!backend.inTauri) return;
     const target = this.resolveTargetPath(this.currentFilePath);
     if (!target || !/\.tex$/i.test(target)) return;
     const pdfCandidate = target.replace(/\.tex$/i, ".pdf");
-    const baseDir =
-      this.opts.getWorkspaceDir() ??
-      (this.currentFilePath ? this.currentFilePath.replace(/[\\/][^\\/]+$/, "") : null);
+    const baseDir = this.resolveBaseDir();
     try {
       const bytes = await backend.readBinaryFile(pdfCandidate, baseDir);
       this.showPdfBytes(bytes, pdfCandidate.split(/[\\/]/).pop() || "output.pdf");
@@ -963,6 +982,33 @@ export class LatexEditorController {
     }
   }
 
+  public async cleanAuxFiles(): Promise<void> {
+    if (!backend.inTauri || this.isBuilding) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    if (!target) {
+      this.opts.setStatus("Open or specify a target .tex file first.");
+      return;
+    }
+
+    const baseDir = this.resolveBaseDir();
+    this.btnClean.disabled = true;
+    try {
+      const res = await backend.cleanLatex(target, baseDir);
+      const shortTarget = res.resolved_target.split(/[\\/]/).pop() || target;
+      if (res.removed.length > 0) {
+        this.opts.setStatus(
+          `Cleaned ${res.removed.length} LaTeX auxiliary file(s) for ${shortTarget}`,
+        );
+      } else {
+        this.opts.setStatus(`No LaTeX auxiliary files to clean for ${shortTarget}`);
+      }
+    } catch (err) {
+      this.opts.setStatus(`LaTeX clean failed: ${String(err)}`);
+    } finally {
+      this.btnClean.disabled = false;
+    }
+  }
+
   public async triggerBuild(savedFilePath?: string | null): Promise<void> {
     if (!backend.inTauri || this.isBuilding) return;
     const target = this.resolveTargetPath(savedFilePath ?? this.currentFilePath);
@@ -971,13 +1017,7 @@ export class LatexEditorController {
       return;
     }
 
-    const baseDir =
-      this.opts.getWorkspaceDir() ??
-      (savedFilePath
-        ? savedFilePath.replace(/[\\/][^\\/]+$/, "")
-        : this.currentFilePath
-          ? this.currentFilePath.replace(/[\\/][^\\/]+$/, "")
-          : null);
+    const baseDir = this.resolveBaseDir(savedFilePath);
     const engine = (this.engineSelect.value as LatexEngine) || "pdflatex";
 
     this.isBuilding = true;
