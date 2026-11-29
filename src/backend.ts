@@ -558,6 +558,28 @@ export async function pickLatexTargetFile(defaultDir?: string | null): Promise<s
 }
 
 
+export interface LocalSttResult {
+  transcript: string;
+  engine: string;
+}
+
+export async function transcribeAudioLocal(params: {
+  audioBytes: Uint8Array;
+  mimeType: string;
+  dictionaryTerms: string[];
+  whisperModelPath?: string;
+}): Promise<LocalSttResult> {
+  if (!inTauri) {
+    throw new Error("LOCAL_STT_UNAVAILABLE: Local STT requires the desktop Tauri runtime.");
+  }
+  return invoke<LocalSttResult>("transcribe_audio_local", {
+    audioBytes: Array.from(params.audioBytes),
+    mimeType: params.mimeType,
+    dictionaryTerms: params.dictionaryTerms,
+    whisperModelPath: params.whisperModelPath ?? null,
+  });
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (inTauri) {
     await invoke<void>("open_external_url", { url });

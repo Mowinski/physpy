@@ -2510,6 +2510,236 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttResult {
+    pub transcript: String,
+    pub engine: String,
+}
+
+fn build_whisper_prompt_hint(dictionary_terms: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for term in dictionary_terms {
+        let trimmed = term.trim();
+        if !trimmed.is_empty() && !unique.contains(&trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    let mut joined = String::new();
+    for term in unique {
+        if !joined.is_empty() {
+            if joined.len() + 2 + term.len() > 480 {
+                break;
+            }
+            joined.push_str(", ");
+        } else if term.len() > 480 {
+            break;
+        }
+        joined.push_str(term);
+    }
+    joined
+}
+
+fn extension_for_mime(mime_type: &str) -> &'static str {
+    let lower = mime_type.to_lowercase();
+    if lower.contains("wav") {
+        "wav"
+    } else if lower.contains("mp4") || lower.contains("m4a") || lower.contains("aac") {
+        "m4a"
+    } else if lower.contains("ogg") {
+        "ogg"
+    } else {
+        "webm"
+    }
+}
+
+fn find_whisper_model_path(explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let pb = PathBuf::from(trimmed);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+    if let Ok(env_model) = std::env::var("PHYSPY_WHISPER_MODEL") {
+        let pb = PathBuf::from(env_model.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let models_dir = PathBuf::from(home).join(".physpy").join("models");
+        if let Ok(entries) = std::fs::read_dir(&models_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        if name.starts_with("ggml-") && name.ends_with(".bin") {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_executable_in_path(candidates: &[&str]) -> Option<String> {
+    for bin in candidates {
+        let check = Command::new(bin)
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if check.is_ok() {
+            return Some((*bin).to_string());
+        }
+    }
+    None
+}
+
+struct TempPathGuard(Vec<PathBuf>);
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[tauri::command]
+fn transcribe_audio_local(
+    audio_bytes: Vec<u8>,
+    mime_type: String,
+    dictionary_terms: Vec<String>,
+    whisper_model_path: Option<String>,
+) -> Result<LocalSttResult, String> {
+    if audio_bytes.is_empty() {
+        return Err("EMPTY_AUDIO: No audio data captured.".to_string());
+    }
+    const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+    if audio_bytes.len() > MAX_AUDIO_BYTES {
+        return Err("AUDIO_TOO_LARGE: Recording exceeds 25 MB limit.".to_string());
+    }
+
+    let unique_id = format!(
+        "physpy_ptt_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let ext = extension_for_mime(&mime_type);
+    let tmp_dir = std::env::temp_dir();
+    let raw_path = tmp_dir.join(format!("{unique_id}.{ext}"));
+    let wav_path = tmp_dir.join(format!("{unique_id}.wav"));
+    let _cleanup = TempPathGuard(vec![raw_path.clone(), wav_path.clone()]);
+
+    std::fs::write(&raw_path, &audio_bytes)
+        .map_err(|e| format!("Failed to write temporary audio file: {e}"))?;
+
+    let prompt_hint = build_whisper_prompt_hint(&dictionary_terms);
+
+    // 1. Try whisper.cpp CLI if a model file is available
+    if let Some(model_path) = find_whisper_model_path(whisper_model_path.as_deref()) {
+        if let Some(whisper_bin) = find_executable_in_path(&["whisper-cli", "whisper-cpp", "main"]) {
+            let input_for_whisper = if ext == "wav" {
+                raw_path.clone()
+            } else {
+                let ffmpeg_status = Command::new("ffmpeg")
+                    .args([
+                        "-y",
+                        "-i",
+                        raw_path.to_string_lossy().as_ref(),
+                        "-ar",
+                        "16000",
+                        "-ac",
+                        "1",
+                        "-c:a",
+                        "pcm_s16le",
+                        wav_path.to_string_lossy().as_ref(),
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                match ffmpeg_status {
+                    Ok(st) if st.success() && wav_path.is_file() => wav_path.clone(),
+                    _ => {
+                        return Err(
+                            "LOCAL_STT_FFMPEG_MISSING: ffmpeg is required to convert recorded audio for whisper.cpp."
+                                .to_string(),
+                        )
+                    }
+                }
+            };
+
+            let mut cmd = Command::new(&whisper_bin);
+            cmd.args([
+                "-m",
+                model_path.to_string_lossy().as_ref(),
+                "-f",
+                input_for_whisper.to_string_lossy().as_ref(),
+                "-nt",
+                "--no-prints",
+            ]);
+            if !prompt_hint.is_empty() {
+                cmd.args(["--prompt", &prompt_hint]);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| format!("Failed to run {whisper_bin}: {e}"))?;
+            if out.status.success() {
+                let transcript = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !transcript.is_empty() {
+                    return Ok(LocalSttResult {
+                        transcript,
+                        engine: format!("whisper.cpp ({whisper_bin})"),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: OpenAI Whisper CLI (`whisper`) if installed in PATH
+    if let Some(whisper_py_bin) = find_executable_in_path(&["whisper"]) {
+        let mut cmd = Command::new(&whisper_py_bin);
+        cmd.args([
+            raw_path.to_string_lossy().as_ref(),
+            "--output_format",
+            "txt",
+            "--output_dir",
+            tmp_dir.to_string_lossy().as_ref(),
+            "--fp16",
+            "False",
+        ]);
+        if !prompt_hint.is_empty() {
+            cmd.args(["--initial_prompt", &prompt_hint]);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to run whisper CLI: {e}"))?;
+        if out.status.success() {
+            let txt_path = tmp_dir.join(format!("{unique_id}.txt"));
+            let transcript = std::fs::read_to_string(&txt_path)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&out.stdout).to_string())
+                .trim()
+                .to_string();
+            let _ = std::fs::remove_file(&txt_path);
+            if !transcript.is_empty() {
+                return Ok(LocalSttResult {
+                    transcript,
+                    engine: "whisper-cli".to_string(),
+                });
+            }
+        }
+    }
+
+    Err("LOCAL_STT_UNAVAILABLE: No local Whisper binary/model found. Configure a local whisper.cpp model (~/.physpy/models/ggml-*.bin) or enable Cloud STT fallback.".to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2710,6 +2940,7 @@ pub fn run() {
             ai_assist,
             ai_chat,
             list_ai_models,
+            transcribe_audio_local,
             read_file,
             read_binary_file,
             write_file,
@@ -2990,5 +3221,26 @@ ai:
         assert_eq!(scope_saved.effective.tab_size, 8);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_whisper_prompt_hint_dedup_and_cap() {
+        let terms = vec![
+            "g".to_string(),
+            "rho".to_string(),
+            "g".to_string(),
+            "   ".to_string(),
+            "delta_x".to_string(),
+        ];
+        assert_eq!(build_whisper_prompt_hint(&terms), "g, rho, delta_x");
+        assert_eq!(extension_for_mime("audio/webm;codecs=opus"), "webm");
+        assert_eq!(extension_for_mime("audio/mp4"), "m4a");
+        assert_eq!(extension_for_mime("audio/wav"), "wav");
+    }
+
+    #[test]
+    fn test_transcribe_audio_local_rejects_empty_audio() {
+        let err = transcribe_audio_local(vec![], "audio/webm".to_string(), vec![], None).unwrap_err();
+        assert!(err.starts_with("EMPTY_AUDIO:"));
     }
 }

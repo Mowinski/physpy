@@ -9,7 +9,7 @@
     },
     "ai_model_pro": {
       "defaultValue": {
-        "value": "gemini-2.5-pro"
+        "value": "gemini-3.1-pro-preview"
       },
       "description": "Gemini model used by PhysPy Cloud Agent for Pro plan users.",
       "valueType": "STRING"

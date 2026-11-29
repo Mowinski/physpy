@@ -24,6 +24,7 @@
           🐍 <span id="interpreter-label">Python</span>
         </button>
         <button id="btn-python" type="button" title="Toggle generated Python preview (Cmd+P)">Code<kbd>⌘P</kbd></button>
+        <button id="btn-voice-ptt" type="button" class="voice-ptt-btn" title="Push-to-Talk: Hold button or Alt+Space to dictate (max 60s)" aria-pressed="false">🎙️ Hold to Speak<kbd>⌥Space</kbd></button>
         <button id="btn-ai-chat" type="button" title="Toggle AI Chat sidebar (Shift+Cmd+K)" aria-expanded="false">✨ AI Chat<kbd>⇧⌘K</kbd></button>
       </div>
       <div id="main">
@@ -77,6 +78,33 @@
               </div>
             </div>
             <div id="pinned-plots-grid" class="pinned-plots-grid"></div>
+          </div>
+          <div id="voice-ptt-bar" class="voice-ptt-bar" hidden>
+            <div class="voice-ptt-status-row">
+              <span id="voice-ptt-indicator" class="voice-ptt-indicator"></span>
+              <span id="voice-ptt-status-text" class="voice-ptt-status-text">Ready</span>
+              <span id="voice-ptt-meta" class="voice-ptt-meta"></span>
+              <button id="btn-voice-close" type="button" class="voice-ptt-close" title="Close (Esc)">✕</button>
+            </div>
+            <div id="voice-ptt-preview-row" class="voice-ptt-preview-row" hidden>
+              <textarea
+                id="voice-ptt-prompt"
+                class="voice-ptt-prompt"
+                rows="2"
+                placeholder="Refined prompt (press Enter to generate code)…"
+              ></textarea>
+              <div class="voice-ptt-controls">
+                <div class="voice-ptt-target-group" role="group" aria-label="Target cell">
+                  <button id="btn-voice-target-new" type="button" class="voice-target-btn active">Nowa komórka</button>
+                  <button id="btn-voice-target-current" type="button" class="voice-target-btn">Obecna komórka</button>
+                </div>
+                <label class="voice-ptt-ctx-label" title="Include active cell and exported variables in Stage 2">
+                  <input id="voice-ptt-context" type="checkbox" checked />
+                  <span>Z kontekstem</span>
+                </label>
+                <button id="btn-voice-run" type="button" class="primary">Generate ↵</button>
+              </div>
+            </div>
           </div>
           <div id="notebook"></div>
           <div id="settings-view" hidden>
@@ -317,6 +345,28 @@
                       id="cfg-ai-system-prompt"
                       type="text"
                       placeholder="Optional, e.g. Answer in Polish and prefer SI units"
+                    />
+                  </div>
+                  <div class="settings-field">
+                    <label for="cfg-voice-stt-engine">Voice STT Engine (<code>voice_stt_engine</code>)</label>
+                    <select id="cfg-voice-stt-engine" class="settings-select">
+                      <option value="auto">Auto (Local Whisper → Cloud Fallback)</option>
+                      <option value="local">Local STT (whisper.cpp / whisper)</option>
+                      <option value="cloud">Cloud STT (PhysPy Cloud Gemini)</option>
+                    </select>
+                  </div>
+                  <div class="settings-field">
+                    <label class="checkbox-label">
+                      <input id="cfg-voice-cloud-fallback" type="checkbox" checked />
+                      <span>Allow Cloud STT fallback when local STT is unavailable (<code>voice_cloud_fallback</code>)</span>
+                    </label>
+                  </div>
+                  <div class="settings-field">
+                    <label for="cfg-voice-whisper-model">Local Whisper Model Path (<code>voice_whisper_model</code>)</label>
+                    <input
+                      id="cfg-voice-whisper-model"
+                      type="text"
+                      placeholder="~/.physpy/models/ggml-base.bin (optional)"
                     />
                   </div>
                 </div>

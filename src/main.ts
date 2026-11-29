@@ -46,7 +46,15 @@ import {
   signInCloud,
   signOutCloud,
   signUpCloud,
+  type VoiceTargetCell,
 } from "./firebaseCloud";
+import {
+  MAX_PTT_DURATION_MS,
+  PushToTalkRecorder,
+  extractNotebookDictionary,
+  transcribeAndRefineVoice,
+  type VoiceSttEngine,
+} from "./voicePtt";
 import {
   findVariableAtOffset,
   findVariableDefinition,
@@ -200,6 +208,7 @@ let rootDir: string | null = null;
 let dirty = false;
 let sessionRuntimeExports: Record<string, string> = {};
 const cells: CellState[] = [];
+let lastFocusedCell: CellState | null = null;
 const tabs: TabDoc[] = [];
 let activeTabId = 0;
 const expandedDirs = new Set<string>();
@@ -322,6 +331,21 @@ const cfgAiModelsStatus = $<HTMLSpanElement>("cfg-ai-models-status");
 const cfgAiApiKeyInput = $<HTMLInputElement>("cfg-ai-api-key");
 const btnCfgAiToggleKey = $<HTMLButtonElement>("btn-cfg-ai-toggle-key");
 const cfgAiSystemPromptInput = $<HTMLInputElement>("cfg-ai-system-prompt");
+const cfgVoiceSttEngineSelect = $<HTMLSelectElement>("cfg-voice-stt-engine");
+const cfgVoiceCloudFallbackCheck = $<HTMLInputElement>("cfg-voice-cloud-fallback");
+const cfgVoiceWhisperModelInput = $<HTMLInputElement>("cfg-voice-whisper-model");
+const btnVoicePtt = $<HTMLButtonElement>("btn-voice-ptt");
+const voicePttBar = $<HTMLDivElement>("voice-ptt-bar");
+const voicePttIndicator = $<HTMLSpanElement>("voice-ptt-indicator");
+const voicePttStatusText = $<HTMLSpanElement>("voice-ptt-status-text");
+const voicePttMeta = $<HTMLSpanElement>("voice-ptt-meta");
+const btnVoiceClose = $<HTMLButtonElement>("btn-voice-close");
+const voicePttPreviewRow = $<HTMLDivElement>("voice-ptt-preview-row");
+const voicePttPrompt = $<HTMLTextAreaElement>("voice-ptt-prompt");
+const btnVoiceTargetNew = $<HTMLButtonElement>("btn-voice-target-new");
+const btnVoiceTargetCurrent = $<HTMLButtonElement>("btn-voice-target-current");
+const voicePttContextCheck = $<HTMLInputElement>("voice-ptt-context");
+const btnVoiceRun = $<HTMLButtonElement>("btn-voice-run");
 const cfgConstantsFilterInput = $<HTMLInputElement>("cfg-constants-filter");
 const cfgConstantsListEl = $<HTMLDivElement>("cfg-constants-list");
 const btnCfgResetAllConstants = $<HTMLButtonElement>("btn-cfg-reset-all-constants");
@@ -1509,7 +1533,19 @@ function buildYamlFromSettingsForm(): string {
   if (activeSettingsScope === "global" || aiApiKey) {
     lines.push(`ai_api_key: "${aiApiKey}"`);
   }
-  lines.push(`ai_system_prompt: "${aiSystemPrompt}"`, "");
+  const voiceSttEngine = (cfgVoiceSttEngineSelect.value || "auto").trim();
+  const voiceCloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  const voiceWhisperModel = cfgVoiceWhisperModelInput.value
+    .trim()
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+  lines.push(
+    `ai_system_prompt: "${aiSystemPrompt}"`,
+    `voice_stt_engine: ${voiceSttEngine}`,
+    `voice_cloud_fallback: ${voiceCloudFallback}`,
+    `voice_whisper_model: "${voiceWhisperModel}"`,
+    "",
+  );
   const constKeys = Object.keys(settingsConstantOverrides).sort();
   if (constKeys.length > 0) {
     lines.push("# 8. Physical Constants Overrides", "constants:");
@@ -1687,6 +1723,15 @@ function syncSettingsFormFromYamlText(yamlText: string) {
       cfgAiApiKeyInput.value = val;
     } else if (key === "ai_system_prompt" || key === "aiSystemPrompt" || key === "ai.system_prompt") {
       cfgAiSystemPromptInput.value = val;
+    } else if (key === "voice_stt_engine" || key === "voiceSttEngine") {
+      const eng = val.toLowerCase();
+      if (eng === "auto" || eng === "local" || eng === "cloud") {
+        cfgVoiceSttEngineSelect.value = eng;
+      }
+    } else if (key === "voice_cloud_fallback" || key === "voiceCloudFallback") {
+      cfgVoiceCloudFallbackCheck.checked = !["false", "0", "no"].includes(val.toLowerCase());
+    } else if (key === "voice_whisper_model" || key === "voiceWhisperModel") {
+      cfgVoiceWhisperModelInput.value = val;
     }
   }
   updateStartupFileRowVisibility();
@@ -4505,6 +4550,9 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   const id = nextCellId++;
   const card = document.createElement("div");
   card.className = "cell-card";
+  card.addEventListener("focusin", () => {
+    lastFocusedCell = state;
+  });
 
   const header = document.createElement("div");
   header.className = "cell-header";
@@ -7037,6 +7085,14 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
+  if (e.altKey && e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void startVoicePushToTalk(true);
+    }
+    return;
+  }
+
   if ((e.metaKey || e.ctrlKey) && e.key === ",") {
     e.preventDefault();
     openSettingsTab();
@@ -9361,6 +9417,309 @@ async function initializeAppStartup() {
     cells[0].view.focus();
   }
 }
+
+// --- Voice Push-to-Talk (AP-11) ---------------------------------------------
+const voiceRecorder = new PushToTalkRecorder();
+let voicePttBusy = false;
+let voiceShortcutHeld = false;
+let voiceTimerInterval: ReturnType<typeof setInterval> | null = null;
+let voiceRecordStartMs = 0;
+let voiceSelectedTarget: VoiceTargetCell = "new_cell";
+let voiceTargetCellRef: CellState | null = null;
+
+function getVoiceActiveCodeCell(): CellState | null {
+  const focused = cells.find((c) => c.view.hasFocus && c.kind === "code");
+  if (focused) return focused;
+  if (lastFocusedCell && cells.includes(lastFocusedCell) && lastFocusedCell.kind === "code") {
+    return lastFocusedCell;
+  }
+  const fallback = getFocusedOrActiveCell();
+  return fallback && fallback.kind === "code" ? fallback : null;
+}
+
+function setVoiceTarget(target: VoiceTargetCell): void {
+  const hasCurrent = voiceTargetCellRef !== null && cells.includes(voiceTargetCellRef);
+  const effective: VoiceTargetCell = target === "current_cell" && hasCurrent ? "current_cell" : "new_cell";
+  voiceSelectedTarget = effective;
+  btnVoiceTargetNew.classList.toggle("active", effective === "new_cell");
+  btnVoiceTargetCurrent.classList.toggle("active", effective === "current_cell");
+  btnVoiceTargetCurrent.disabled = !hasCurrent;
+}
+
+function setVoiceUiStatus(mode: "recording" | "loading" | "ready" | "error", text: string, meta = ""): void {
+  voicePttBar.hidden = false;
+  voicePttIndicator.className = `voice-ptt-indicator ${mode === "loading" ? "" : mode}`;
+  voicePttStatusText.textContent = text;
+  voicePttMeta.textContent = meta;
+}
+
+function closeVoicePttBar(): void {
+  if (voiceTimerInterval) {
+    clearInterval(voiceTimerInterval);
+    voiceTimerInterval = null;
+  }
+  if (voiceRecorder.isRecording) {
+    voiceRecorder.cancel();
+  }
+  btnVoicePtt.classList.remove("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "false");
+  voicePttBar.hidden = true;
+  voicePttPreviewRow.hidden = true;
+  voiceShortcutHeld = false;
+}
+
+async function startVoicePushToTalk(fromShortcut = false): Promise<void> {
+  if (voicePttBusy || voiceRecorder.isRecording) return;
+  if (fromShortcut) voiceShortcutHeld = true;
+
+  voiceTargetCellRef = getVoiceActiveCodeCell();
+  voicePttPreviewRow.hidden = true;
+  btnVoicePtt.classList.add("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "true");
+  voiceRecordStartMs = Date.now();
+  const maxSec = Math.round(MAX_PTT_DURATION_MS / 1000);
+  setVoiceUiStatus("recording", `Listening… 00s / ${maxSec}s (release to transcribe)`, "Push-to-Talk");
+
+  if (voiceTimerInterval) clearInterval(voiceTimerInterval);
+  voiceTimerInterval = setInterval(() => {
+    const elapsed = Math.min(maxSec, Math.floor((Date.now() - voiceRecordStartMs) / 1000));
+    const padded = String(elapsed).padStart(2, "0");
+    voicePttStatusText.textContent = `Listening… ${padded}s / ${maxSec}s (release to transcribe)`;
+  }, 250);
+
+  try {
+    await voiceRecorder.start(() => {
+      void stopVoicePushToTalkAndRefine();
+    });
+  } catch (err) {
+    if (voiceTimerInterval) {
+      clearInterval(voiceTimerInterval);
+      voiceTimerInterval = null;
+    }
+    btnVoicePtt.classList.remove("recording");
+    btnVoicePtt.setAttribute("aria-pressed", "false");
+    voiceShortcutHeld = false;
+    setVoiceUiStatus("error", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function stopVoicePushToTalkAndRefine(): Promise<void> {
+  if (voiceTimerInterval) {
+    clearInterval(voiceTimerInterval);
+    voiceTimerInterval = null;
+  }
+  voiceShortcutHeld = false;
+  btnVoicePtt.classList.remove("recording");
+  btnVoicePtt.setAttribute("aria-pressed", "false");
+
+  if (!voiceRecorder.isRecording) return;
+
+  voicePttBusy = true;
+  btnVoicePtt.disabled = true;
+  setVoiceUiStatus("loading", "Transcribing & refining prompt (Stage 1)…");
+
+  try {
+    const audio = await voiceRecorder.stop();
+    if (audio.blob.size < 128) {
+      setVoiceUiStatus("error", "Recording was too short. Hold the button or Alt+Space while speaking.");
+      return;
+    }
+
+    const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+    const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+    const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
+    const codeSources = cells
+      .filter((c) => c.kind === "code")
+      .map((c) => c.view.state.doc.toString());
+    const dictionaryTerms = extractNotebookDictionary(
+      codeSources,
+      Object.keys(sessionRuntimeExports),
+    );
+    const activePreview = voiceTargetCellRef
+      ? voiceTargetCellRef.view.state.doc.toString().slice(0, 400)
+      : "";
+
+    const refined = await transcribeAndRefineVoice({
+      audio,
+      sttEngine,
+      cloudFallback,
+      whisperModelPath,
+      dictionaryTerms,
+      hasActiveCell: voiceTargetCellRef !== null,
+      activeCellPreview: activePreview,
+    });
+
+    voicePttPrompt.value = refined.refinedPrompt;
+    setVoiceTarget(refined.target);
+    voicePttContextCheck.checked = refined.useContext;
+    voicePttPreviewRow.hidden = false;
+
+    const tokParts: string[] = [`STT: ${refined.sttEngineUsed}`];
+    if (typeof refined.inputTokens === "number") tokParts.push(`↑ ${refined.inputTokens}`);
+    if (typeof refined.outputTokens === "number") tokParts.push(`↓ ${refined.outputTokens} tok`);
+    setVoiceUiStatus(
+      "ready",
+      `Transcript: “${refined.transcript}”`,
+      tokParts.join(" · "),
+    );
+    voicePttPrompt.focus();
+    voicePttPrompt.select();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg !== "RECORDING_CANCELLED") {
+      setVoiceUiStatus("error", msg);
+      if (/sign in to physpy cloud|pro plan|cloud/i.test(msg)) {
+        const btnCfg = document.createElement("button");
+        btnCfg.type = "button";
+        btnCfg.className = "cell-ai-settings-link";
+        btnCfg.textContent = "Open Settings →";
+        btnCfg.addEventListener("click", () => openSettingsTab("global"));
+        voicePttStatusText.append(" ", btnCfg);
+      }
+    }
+  } finally {
+    voicePttBusy = false;
+    btnVoicePtt.disabled = false;
+  }
+}
+
+async function runVoiceStage2Generate(): Promise<void> {
+  if (voicePttBusy) return;
+  const promptText = voicePttPrompt.value.trim();
+  if (!promptText) {
+    setVoiceUiStatus("error", "Prompt cannot be empty.");
+    voicePttPrompt.focus();
+    return;
+  }
+
+  voicePttBusy = true;
+  btnVoiceRun.disabled = true;
+  setVoiceUiStatus("loading", "Generating PhysPy code (Stage 2)…");
+
+  try {
+    const useContext = voicePttContextCheck.checked;
+    const refCell =
+      voiceTargetCellRef && cells.includes(voiceTargetCellRef)
+        ? voiceTargetCellRef
+        : getVoiceActiveCodeCell();
+
+    let contextBefore = "";
+    let exportsCtx: Record<string, string> = {};
+    let cellSource = "";
+
+    if (useContext) {
+      const refIdx = refCell ? cells.indexOf(refCell) : cells.length;
+      const limitIdx =
+        voiceSelectedTarget === "new_cell" ? refIdx + 1 : Math.max(0, refIdx);
+      contextBefore = cells
+        .slice(0, limitIdx)
+        .filter((c) => c.kind === "code" && c.view.state.doc.toString().trim().length > 0)
+        .map(
+          (c, i) =>
+            `# --- Cell ${i + 1}${c.title ? `: ${c.title}` : ""} ---\n${c.view.state.doc.toString()}`,
+        )
+        .join("\n\n");
+      exportsCtx = { ...sessionRuntimeExports };
+      if (voiceSelectedTarget === "current_cell" && refCell) {
+        cellSource = refCell.view.state.doc.toString();
+      }
+    }
+
+    const activeProvider = (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase();
+    const extraSystemPrompt = currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim();
+
+    const res =
+      activeProvider === "physpy_cloud" || getCurrentCloudUser() !== null
+        ? await callCloudAiAssist({
+            prompt: promptText,
+            cellSource,
+            contextBefore,
+            exports: exportsCtx,
+            extraSystemPrompt,
+          })
+        : await backend.aiAssist({
+            prompt: promptText,
+            cellSource,
+            contextBefore,
+            exports: exportsCtx,
+            workspaceDir: rootDir,
+          });
+
+    let targetCell: CellState;
+    if (voiceSelectedTarget === "current_cell" && refCell) {
+      targetCell = refCell;
+    } else {
+      const insertAt = refCell ? cells.indexOf(refCell) + 1 : cells.length;
+      targetCell = createCellCard({ kind: "code", title: "", source: "" }, insertAt);
+    }
+
+    targetCell.view.dispatch({
+      changes: {
+        from: 0,
+        to: targetCell.view.state.doc.length,
+        insert: res.code,
+      },
+    });
+    markDirty();
+    targetCell.el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    targetCell.view.focus();
+
+    const tokParts: string[] = [];
+    if (typeof res.input_tokens === "number") tokParts.push(`↑ ${res.input_tokens}`);
+    if (typeof res.output_tokens === "number") tokParts.push(`↓ ${res.output_tokens} tok`);
+    setVoiceUiStatus(
+      "ready",
+      res.explanation || "Code inserted into cell.",
+      tokParts.length > 0 ? tokParts.join(" · ") : "",
+    );
+    voicePttPreviewRow.hidden = true;
+  } catch (err) {
+    setVoiceUiStatus("error", err instanceof Error ? err.message : String(err));
+  } finally {
+    voicePttBusy = false;
+    btnVoiceRun.disabled = false;
+  }
+}
+
+btnVoicePtt.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  void startVoicePushToTalk(false);
+});
+
+const handleVoicePointerRelease = () => {
+  if (voiceRecorder.isRecording) {
+    void stopVoicePushToTalkAndRefine();
+  }
+};
+btnVoicePtt.addEventListener("pointerup", handleVoicePointerRelease);
+btnVoicePtt.addEventListener("pointercancel", handleVoicePointerRelease);
+
+window.addEventListener("keyup", (e) => {
+  if (voiceShortcutHeld && (e.code === "Space" || e.key === "Alt")) {
+    void stopVoicePushToTalkAndRefine();
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (voiceRecorder.isRecording) {
+    void stopVoicePushToTalkAndRefine();
+  }
+});
+
+btnVoiceTargetNew.addEventListener("click", () => setVoiceTarget("new_cell"));
+btnVoiceTargetCurrent.addEventListener("click", () => setVoiceTarget("current_cell"));
+btnVoiceRun.addEventListener("click", () => void runVoiceStage2Generate());
+btnVoiceClose.addEventListener("click", () => closeVoicePttBar());
+voicePttPrompt.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    void runVoiceStage2Generate();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    closeVoicePttBar();
+  }
+});
 
 window.addEventListener("beforeunload", () => {
   pdfViewer?.saveCurrentPosition();
