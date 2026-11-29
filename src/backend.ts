@@ -1,6 +1,6 @@
 /** Thin wrapper around Tauri commands (see src-tauri/src/lib.rs). */
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
 export interface RunOutput {
@@ -112,6 +112,21 @@ export interface PythonInterpreterInfo {
 export interface PythonListResponse {
   current: string;
   interpreters: PythonInterpreterInfo[];
+}
+
+export interface ManagedPythonStatus {
+  ready: boolean;
+  venv_path: string;
+  python_path: string | null;
+  uv_available: boolean;
+}
+
+export interface ManagedPythonProgress {
+  step: string;
+  message: string;
+  progress: number;
+  done: boolean;
+  error: string | null;
 }
 
 export interface InstallResult {
@@ -389,6 +404,19 @@ export const getFileInterpreter = (filePath: string, activate = true) =>
 
 export const setFileInterpreter = (filePath: string, pythonPath: string | null) =>
   invoke<PythonInterpreterInfo | null>("set_file_interpreter", { filePath, pythonPath });
+
+export const checkManagedPythonStatus = () =>
+  invoke<ManagedPythonStatus>("check_managed_python_status");
+
+export const setupManagedPython = (reset = false) =>
+  invoke<PythonInterpreterInfo>("setup_managed_python", { reset });
+
+export const onManagedPythonProgress = async (
+  cb: (p: ManagedPythonProgress) => void,
+): Promise<UnlistenFn> => {
+  if (!inTauri) return () => {};
+  return listen<ManagedPythonProgress>("managed-python-progress", (e) => cb(e.payload));
+};
 
 export async function pickPythonBinary(defaultDir: string | null = null): Promise<string | null> {
   try {
