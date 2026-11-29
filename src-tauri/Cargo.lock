@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "physpy-editor"
-version = "2.0.2"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
