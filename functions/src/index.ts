@@ -19,7 +19,7 @@ const DEFAULT_FREE_AI_DAILY_LIMIT = 30;
 const DEFAULT_PRO_AI_DAILY_LIMIT = 500;
 const MAX_AI_INPUT_CHARS = 60_000;
 const DEFAULT_CLOUD_AI_MODEL_FREE = "gemini-2.5-flash";
-const DEFAULT_CLOUD_AI_MODEL_PRO = "gemini-2.5-pro";
+const DEFAULT_CLOUD_AI_MODEL_PRO = "gemini-3.1-pro-preview";
 const REMOTE_CONFIG_CACHE_TTL_MS = 60_000;
 
 let cachedRemoteModels: { free: string; pro: string; fetchedAt: number } | null = null;
@@ -476,10 +476,17 @@ export const deleteReport = onRequest(
 
 const PHYSPY_SYSTEM_PROMPT = [
   "You are the PhysPy Cloud AI assistant embedded in a Python + Physics laboratory notebook editor.",
-  "PhysPy extends Python with:",
-  "- Explicit units in square brackets: e.g. `g = 9.81 [m/s^2]`, `m = 2.5 [kg]`.",
-  "- `export const name = value` to share constants across cells.",
-  "- `print(expr)` or `$$expr$$` for LaTeX/KaTeX formatted math output, plus NumPy, SciPy, Pint, Matplotlib, and Pandas.",
+  "Always prefer idiomatic PhysPy syntax:",
+  "- Physical units are bracket literals after numbers: `g = 9.81 [m/s^2]`, `r = 220 [\\Omega]`, `dt = 5 [delta_degC]`; unit conversion uses `expr -> [unit]`.",
+  "- Built-in CODATA/SI constants use `\\const{name}` (e.g. `\\const{g}`, `\\const{c}`, `\\const{R}`, `\\const{k_B}`).",
+  "- Measurements with uncertainty: `Pomiar(val, u)` with automatic uncertainty propagation (`+`, `-`, `*`, `/`) and `.to('unit')` / `-> [unit]`.",
+  "- Data structures: `struct Name:` creates a `@dataclass` with optional unit enforcement `field: [unit]`.",
+  "- Greek & subscript identifiers use TeX escapes: `\\alpha`, `\\rho_0`, `\\Delta_T`, `\\bar{x}`, `\\vec{v}`, `\\i`.",
+  "- Matrices: `M = mat[1, 2; 3, 4]`; percentages: `5%` (`0.05`); powers: `x^2`; implicit multiplication: `2\\pi r`; pipe operator: `x |> fn`.",
+  "- Cell isolation: only `export x = ...`, `export const name = ...`, `export struct ...`, or `export import ...` persist across cells.",
+  "- Plots MUST use PhysPy's `plot plt`, `plot fig`, or `plot ax` statement (rendered inline as PNG — never call `fig.plot(...)` or `plt.show()`).",
+  "- DataFrames/lists of structs render as interactive tables via `table df` (or `display(df)`).",
+  "- `print(f\"$E = {E}$\")` or `$$expr$$` renders LaTeX/KaTeX formatted math output.",
   "Be concise, accurate, and prefer SI units and clean Python/PhysPy code.",
 ].join("\n");
 
@@ -497,11 +504,15 @@ interface GeminiUsage {
   total_tokens: number | null;
 }
 
+type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
 async function callGeminiApi(params: {
   apiKey: string;
   model: string;
   systemInstruction: string;
-  contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>;
+  contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }>;
   jsonMode?: boolean;
 }): Promise<{ text: string; usage: GeminiUsage }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -848,6 +859,198 @@ export const cloudAiChat = onRequest(
 
       res.status(200).json({
         reply: text,
+        model,
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens: usage.total_tokens,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: "CLOUD_AI_ERROR",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+);
+
+const MAX_VOICE_AUDIO_BASE64_CHARS = 16_000_000; // ~12 MB binary audio
+const MAX_VOICE_TRANSCRIPT_CHARS = 4_000;
+
+/**
+ * Stage 1 Voice Push-to-Talk Prompt Refiner (Pro plan).
+ * Accepts either a pre-transcribed `transcript` (from local STT) or `audioBase64` + `audioMimeType`
+ * (for cloud STT), cleans up the command, and returns lightweight routing JSON:
+ * { transcript, refinedPrompt, target: "new_cell" | "current_cell", useContext: boolean }.
+ * POST /cloudVoiceRefine
+ */
+export const cloudVoiceRefine = onRequest(
+  {
+    region: REGION,
+    invoker: "public",
+    maxInstances: 20,
+    timeoutSeconds: 60,
+    memory: "512MiB",
+    secrets: [geminiApiKeySecret],
+  },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const decoded = await verifyRequestAuth(req);
+    if (!decoded) {
+      res.status(401).json({ error: "UNAUTHORIZED", message: "Sign in to PhysPy Cloud first." });
+      return;
+    }
+
+    const profile = await ensureUserProfile(decoded.uid, decoded.email);
+    if (profile.plan !== "pro") {
+      res.status(403).json({
+        error: "PRO_PLAN_REQUIRED",
+        message: "Push-to-Talk Voice Prompt Refiner requires a PhysPy Pro plan.",
+      });
+      return;
+    }
+
+    const dailyLimit = profile.aiDailyLimit ?? DEFAULT_PRO_AI_DAILY_LIMIT;
+    const usedToday = profile.aiRequestsToday ?? 0;
+    if (usedToday >= dailyLimit) {
+      res.status(429).json({
+        error: "AI_QUOTA_EXCEEDED",
+        message: `Daily Cloud AI limit reached (${usedToday}/${dailyLimit}) on ${profile.plan} plan.`,
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawTranscript = typeof body.transcript === "string" ? body.transcript.trim() : "";
+    const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
+    const audioMimeType =
+      typeof body.audioMimeType === "string" && body.audioMimeType.trim()
+        ? body.audioMimeType.trim().split(";")[0]
+        : "audio/webm";
+    const hasActiveCell = body.hasActiveCell === true;
+    const activeCellPreview =
+      typeof body.activeCellPreview === "string" ? body.activeCellPreview.slice(0, 400) : "";
+    const dictionaryTerms = Array.isArray(body.dictionaryTerms)
+      ? body.dictionaryTerms
+          .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+          .slice(0, 80)
+          .map((t) => t.trim())
+      : [];
+
+    if (!rawTranscript && !audioBase64) {
+      res.status(400).json({
+        error: "INVALID_VOICE_INPUT",
+        message: "Provide either transcript or audioBase64.",
+      });
+      return;
+    }
+    if (rawTranscript.length > MAX_VOICE_TRANSCRIPT_CHARS) {
+      res.status(413).json({
+        error: "INPUT_TOO_LARGE",
+        message: `Transcript exceeds ${MAX_VOICE_TRANSCRIPT_CHARS} characters.`,
+      });
+      return;
+    }
+    if (audioBase64.length > MAX_VOICE_AUDIO_BASE64_CHARS) {
+      res.status(413).json({
+        error: "INPUT_TOO_LARGE",
+        message: "Audio payload exceeds maximum allowed size.",
+      });
+      return;
+    }
+
+    const apiKey = geminiApiKeySecret.value();
+    if (!apiKey) {
+      res.status(503).json({ error: "CLOUD_AI_UNAVAILABLE", message: "Cloud AI key not configured." });
+      return;
+    }
+
+    const model = await resolveCloudAiModel(profile);
+    const dictLine =
+      dictionaryTerms.length > 0
+        ? `Known symbols/variables in the current .ppy notebook: ${dictionaryTerms.join(", ")}`
+        : "";
+
+    const systemInstruction = [
+      "You are Stage 1 (Prompt Refiner) for PhysPy, a Python + Physics notebook editor.",
+      "Your job is to clean up a dictated voice command and decide where and how it should run.",
+      dictLine,
+      "Rules:",
+      "1. If audio is attached, transcribe it accurately using the known notebook symbols/variables.",
+      "2. Clean filler words and hesitations into a clear, concise instruction (`refinedPrompt`) in the user's language.",
+      '3. Decide `target`: `"new_cell"` if the user asks for a new calculation, new plot, or next step (e.g. "teraz oblicz...", "wygeneruj nowy wykres", "new cell"); `"current_cell"` if the user asks to fix, update, check, or extend the active cell (e.g. "popraw obliczenia", "sprawdź pochodną", "fix this"). If `hasActiveCell` is false, always return `"new_cell"`.',
+      "4. Decide `useContext`: `true` if the request refers to existing variables, measurements, previous cells, or editing the active cell; `false` if it is standalone.",
+      'Respond ONLY with a valid JSON object: {"transcript": "<raw or transcribed text>", "refinedPrompt": "<cleaned prompt>", "target": "new_cell" | "current_cell", "useContext": true | false}.',
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const userParts: GeminiPart[] = [];
+    if (audioBase64) {
+      userParts.push({
+        inlineData: {
+          mimeType: audioMimeType,
+          data: audioBase64,
+        },
+      });
+    }
+    const metaLines = [
+      `hasActiveCell: ${hasActiveCell}`,
+      activeCellPreview ? `activeCellPreview:\n${activeCellPreview}` : "",
+      rawTranscript ? `dictatedTranscript: ${rawTranscript}` : "Transcribe the attached audio and refine it.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    userParts.push({ text: metaLines });
+
+    try {
+      const { text, usage } = await callGeminiApi({
+        apiKey,
+        model,
+        systemInstruction,
+        contents: [{ role: "user", parts: userParts }],
+        jsonMode: true,
+      });
+
+      let parsed: {
+        transcript?: unknown;
+        refinedPrompt?: unknown;
+        target?: unknown;
+        useContext?: unknown;
+      } = {};
+      try {
+        parsed = JSON.parse(text) as typeof parsed;
+      } catch {
+        parsed = { transcript: rawTranscript, refinedPrompt: rawTranscript || text };
+      }
+
+      const transcript =
+        typeof parsed.transcript === "string" && parsed.transcript.trim()
+          ? parsed.transcript.trim()
+          : rawTranscript;
+      const refinedPrompt =
+        typeof parsed.refinedPrompt === "string" && parsed.refinedPrompt.trim()
+          ? parsed.refinedPrompt.trim()
+          : transcript;
+      const target =
+        hasActiveCell && parsed.target === "current_cell" ? "current_cell" : "new_cell";
+      const useContext = typeof parsed.useContext === "boolean" ? parsed.useContext : true;
+
+      await recordAiUsage(decoded.uid, usage.total_tokens);
+
+      res.status(200).json({
+        transcript,
+        refinedPrompt,
+        target,
+        useContext,
         model,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
