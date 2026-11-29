@@ -2364,6 +2364,38 @@ dialog::backdrop {
   gap: 8px;
 }
 
+#btn-reset-managed-python {
+  margin-right: auto;
+}
+
+.python-setup-body {
+  min-width: 420px;
+  max-width: 520px;
+}
+
+.python-setup-progress-wrap {
+  width: 100%;
+  height: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 12px 0 8px;
+}
+
+.python-setup-progress-bar {
+  height: 100%;
+  width: 5%;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.python-setup-status {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 0 0 12px;
+}
+
 /* Settings Tab View (#settings-view) */
 #notebook[hidden],
 #settings-view[hidden],

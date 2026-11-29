@@ -84,6 +84,9 @@ jobs:
       - name: Install frontend dependencies & build dist for Tauri embed
         run: npm ci && npm run build
 
+      - name: Fetch uv sidecar binary
+        run: node scripts/fetch-uv.cjs
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
