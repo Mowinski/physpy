@@ -2516,6 +2516,15 @@ pub struct LocalSttResult {
     pub engine: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttStatus {
+    pub available: bool,
+    pub engine: Option<String>,
+    pub model_path: Option<String>,
+    pub ffmpeg_available: bool,
+    pub reason: Option<String>,
+}
+
 fn build_whisper_prompt_hint(dictionary_terms: &[String]) -> String {
     let mut unique: Vec<&str> = Vec::new();
     for term in dictionary_terms {
@@ -2607,6 +2616,205 @@ impl Drop for TempPathGuard {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+fn physpy_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".physpy"))
+}
+
+fn physpy_whisper_venv_dir() -> Option<PathBuf> {
+    physpy_home_dir().map(|d| d.join("whisper-venv"))
+}
+
+fn physpy_whisper_models_dir() -> Option<PathBuf> {
+    physpy_home_dir().map(|d| d.join("whisper-models"))
+}
+
+fn physpy_whisper_venv_python() -> Option<PathBuf> {
+    let venv = physpy_whisper_venv_dir()?;
+    #[cfg(target_os = "windows")]
+    let py = venv.join("Scripts").join("python.exe");
+    #[cfg(not(target_os = "windows"))]
+    let py = venv.join("bin").join("python");
+    if py.is_file() {
+        Some(py)
+    } else {
+        None
+    }
+}
+
+fn check_faster_whisper_installed(py: &Path) -> bool {
+    Command::new(py)
+        .args(["-c", "import faster_whisper"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn check_local_stt_status(whisper_model_path: Option<String>) -> LocalSttStatus {
+    let model_path = find_whisper_model_path(whisper_model_path.as_deref());
+    let whisper_cpp_bin = find_executable_in_path(&["whisper-cli", "whisper-cpp", "main"]);
+    let ffmpeg_available = find_executable_in_path(&["ffmpeg"]).is_some();
+
+    if let (Some(bin), Some(model)) = (&whisper_cpp_bin, &model_path) {
+        if ffmpeg_available {
+            return LocalSttStatus {
+                available: true,
+                engine: Some(format!("whisper.cpp ({bin})")),
+                model_path: Some(model.to_string_lossy().into_owned()),
+                ffmpeg_available: true,
+                reason: None,
+            };
+        }
+        return LocalSttStatus {
+            available: false,
+            engine: Some(format!("whisper.cpp ({bin})")),
+            model_path: Some(model.to_string_lossy().into_owned()),
+            ffmpeg_available: false,
+            reason: Some("ffmpeg not found in PATH (needed to convert audio for whisper.cpp).".to_string()),
+        };
+    }
+
+    if let Some(venv_py) = physpy_whisper_venv_python() {
+        if check_faster_whisper_installed(&venv_py) {
+            return LocalSttStatus {
+                available: true,
+                engine: Some("faster-whisper (local)".to_string()),
+                model_path: physpy_whisper_models_dir().map(|p| p.to_string_lossy().into_owned()),
+                ffmpeg_available,
+                reason: None,
+            };
+        }
+    }
+
+    if let Some(py_bin) = find_executable_in_path(&["whisper"]) {
+        return LocalSttStatus {
+            available: true,
+            engine: Some(py_bin),
+            model_path: model_path.map(|p| p.to_string_lossy().into_owned()),
+            ffmpeg_available,
+            reason: None,
+        };
+    }
+
+    let reason = if whisper_cpp_bin.is_some() && model_path.is_none() {
+        "whisper.cpp found, but no ggml-*.bin model in ~/.physpy/models/ or voice_whisper_model."
+    } else if model_path.is_some() && whisper_cpp_bin.is_none() {
+        "Whisper model found, but whisper-cli / whisper is not in PATH."
+    } else {
+        "Local Whisper is not installed yet."
+    };
+
+    LocalSttStatus {
+        available: false,
+        engine: None,
+        model_path: model_path.map(|p| p.to_string_lossy().into_owned()),
+        ffmpeg_available,
+        reason: Some(reason.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn install_local_stt(model_size: Option<String>) -> Result<LocalSttStatus, String> {
+    blocking(move || {
+        let size = match model_size.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+            Some("tiny") => "tiny",
+            Some("small") => "small",
+            _ => "base",
+        };
+
+        let venv_dir = physpy_whisper_venv_dir()
+            .ok_or_else(|| "Could not determine user home directory.".to_string())?;
+        let models_dir = physpy_whisper_models_dir()
+            .ok_or_else(|| "Could not determine models directory.".to_string())?;
+        std::fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("Failed to create models directory: {e}"))?;
+
+        let uv_bin = find_executable_in_path(&["uv"]);
+
+        if physpy_whisper_venv_python().is_none() {
+            if let Some(uv) = &uv_bin {
+                let out = Command::new(uv)
+                    .args(["venv", venv_dir.to_string_lossy().as_ref()])
+                    .output()
+                    .map_err(|e| format!("Failed to create Whisper venv with uv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to create Whisper venv: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            } else {
+                let py_sys = find_executable_in_path(&["python3", "python"])
+                    .ok_or_else(|| "Neither uv nor python3 was found in PATH to install local Whisper.".to_string())?;
+                let out = Command::new(&py_sys)
+                    .args(["-m", "venv", venv_dir.to_string_lossy().as_ref()])
+                    .output()
+                    .map_err(|e| format!("Failed to create Whisper venv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to create Whisper venv: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+        }
+
+        let venv_py = physpy_whisper_venv_python()
+            .ok_or_else(|| "Whisper virtualenv Python binary was not created.".to_string())?;
+
+        if !check_faster_whisper_installed(&venv_py) {
+            if let Some(uv) = &uv_bin {
+                let out = Command::new(uv)
+                    .args([
+                        "pip",
+                        "install",
+                        "--python",
+                        venv_py.to_string_lossy().as_ref(),
+                        "faster-whisper",
+                    ])
+                    .output()
+                    .map_err(|e| format!("Failed to install faster-whisper with uv: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to install faster-whisper: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            } else {
+                let out = Command::new(&venv_py)
+                    .args(["-m", "pip", "install", "--upgrade", "faster-whisper"])
+                    .output()
+                    .map_err(|e| format!("Failed to install faster-whisper with pip: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Failed to install faster-whisper: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+        }
+
+        let warmup_script = "import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8', download_root=sys.argv[2])";
+        let warm_out = Command::new(&venv_py)
+            .args(["-c", warmup_script, size, models_dir.to_string_lossy().as_ref()])
+            .output()
+            .map_err(|e| format!("Failed to download Whisper '{size}' model: {e}"))?;
+        if !warm_out.status.success() {
+            return Err(format!(
+                "Failed to download Whisper '{size}' model: {}",
+                String::from_utf8_lossy(&warm_out.stderr).trim()
+            ));
+        }
+
+        Ok(check_local_stt_status(None))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2703,7 +2911,43 @@ fn transcribe_audio_local(
         }
     }
 
-    // 2. Fallback: OpenAI Whisper CLI (`whisper`) if installed in PATH
+    // 2. Try faster-whisper in ~/.physpy/whisper-venv (cross-platform, no ffmpeg required)
+    if let Some(venv_py) = physpy_whisper_venv_python() {
+        if check_faster_whisper_installed(&venv_py) {
+            let models_dir = physpy_whisper_models_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let fw_script = [
+                "import sys",
+                "from faster_whisper import WhisperModel",
+                "model = WhisperModel('base', device='cpu', compute_type='int8', download_root=sys.argv[2] or None)",
+                "segs, _ = model.transcribe(sys.argv[1], initial_prompt=sys.argv[3] or None, vad_filter=True)",
+                "print(' '.join(s.text.strip() for s in segs).strip())",
+            ]
+            .join("\n");
+            let out = Command::new(&venv_py)
+                .args([
+                    "-c",
+                    &fw_script,
+                    raw_path.to_string_lossy().as_ref(),
+                    &models_dir,
+                    &prompt_hint,
+                ])
+                .output()
+                .map_err(|e| format!("Failed to run faster-whisper: {e}"))?;
+            if out.status.success() {
+                let transcript = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !transcript.is_empty() {
+                    return Ok(LocalSttResult {
+                        transcript,
+                        engine: "faster-whisper (local)".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: OpenAI Whisper CLI (`whisper`) if installed in PATH
     if let Some(whisper_py_bin) = find_executable_in_path(&["whisper"]) {
         let mut cmd = Command::new(&whisper_py_bin);
         cmd.args([
@@ -2940,6 +3184,8 @@ pub fn run() {
             ai_assist,
             ai_chat,
             list_ai_models,
+            check_local_stt_status,
+            install_local_stt,
             transcribe_audio_local,
             read_file,
             read_binary_file,
@@ -3242,5 +3488,13 @@ ai:
     fn test_transcribe_audio_local_rejects_empty_audio() {
         let err = transcribe_audio_local(vec![], "audio/webm".to_string(), vec![], None).unwrap_err();
         assert!(err.starts_with("EMPTY_AUDIO:"));
+    }
+
+    #[test]
+    fn test_check_local_stt_status_returns_valid_struct() {
+        let status = check_local_stt_status(Some("/nonexistent/ggml-missing.bin".to_string()));
+        if !status.available {
+            assert!(status.reason.is_some());
+        }
     }
 }

@@ -1,5 +1,53 @@
-import { transcribeAudioLocal } from "./backend";
+import { type LocalSttStatus, transcribeAudioLocal } from "./backend";
 import { callCloudVoiceRefine, type VoiceTargetCell } from "./firebaseCloud";
+
+export interface VoiceSttModeSummary {
+  mode: "local" | "cloud" | "unavailable";
+  shortBadge: string;
+  detailMessage: string;
+}
+
+/**
+ * Computes a user-facing summary of whether audio will be transcribed locally
+ * (tokens used only for prompt) or sent to Cloud STT (audio + prompt use tokens).
+ */
+export function describeVoiceSttMode(
+  status: LocalSttStatus | null,
+  sttEngine: VoiceSttEngine,
+  cloudFallback: boolean,
+): VoiceSttModeSummary {
+  if (sttEngine === "cloud") {
+    return {
+      mode: "cloud",
+      shortBadge: "Cloud STT · audio + prompt use tokens",
+      detailMessage:
+        "☁ Cloud STT selected — recorded audio is sent to PhysPy Cloud and billed against your token quota.",
+    };
+  }
+
+  if (status?.available && status.engine) {
+    return {
+      mode: "local",
+      shortBadge: `Local STT (${status.engine}) · tokens only for prompt`,
+      detailMessage: `✓ Local STT ready (${status.engine}) — voice is transcribed on-device; tokens are used only for prompt refinement / code generation.`,
+    };
+  }
+
+  const reason = status?.reason || "Local Whisper not detected";
+  if (sttEngine === "local" && !cloudFallback) {
+    return {
+      mode: "unavailable",
+      shortBadge: "Local STT unavailable",
+      detailMessage: `⚠ Local STT unavailable (${reason}). Install whisper-cli + ggml model (or whisper) or enable Cloud STT fallback.`,
+    };
+  }
+
+  return {
+    mode: "cloud",
+    shortBadge: "Cloud STT fallback · audio + prompt use tokens",
+    detailMessage: `☁ Local STT not found (${reason}) — using Cloud STT fallback (audio + prompt will use your token quota).`,
+  };
+}
 
 export const MAX_PTT_DURATION_MS = 60_000;
 

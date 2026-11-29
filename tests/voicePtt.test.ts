@@ -4,6 +4,7 @@ import * as backend from "../src/backend";
 import * as firebaseCloud from "../src/firebaseCloud";
 import {
   MAX_PTT_DURATION_MS,
+  describeVoiceSttMode,
   extractNotebookDictionary,
   formatMicrophoneError,
   transcribeAndRefineVoice,
@@ -195,5 +196,48 @@ describe("voicePtt helpers", () => {
     expect(cloudSpy).not.toHaveBeenCalled();
     expect(res.transcript).toBe("oblicz lepkość cieczy");
     expect(res.sttEngineUsed).toBe("whisper.cpp (whisper-cli)");
+  });
+
+  it("describeVoiceSttMode clearly distinguishes local vs cloud token usage", () => {
+    const localReady = describeVoiceSttMode(
+      {
+        available: true,
+        engine: "whisper.cpp (whisper-cli)",
+        model_path: "/Users/test/.physpy/models/ggml-base.bin",
+        ffmpeg_available: true,
+        reason: null,
+      },
+      "auto",
+      true,
+    );
+    expect(localReady.mode).toBe("local");
+    expect(localReady.shortBadge).toContain("tokens only for prompt");
+
+    const cloudFallback = describeVoiceSttMode(
+      {
+        available: false,
+        engine: null,
+        model_path: null,
+        ffmpeg_available: false,
+        reason: "No local Whisper CLI found",
+      },
+      "auto",
+      true,
+    );
+    expect(cloudFallback.mode).toBe("cloud");
+    expect(cloudFallback.shortBadge).toContain("audio + prompt use tokens");
+
+    const localMissing = describeVoiceSttMode(
+      {
+        available: false,
+        engine: null,
+        model_path: null,
+        ffmpeg_available: false,
+        reason: "No local Whisper CLI found",
+      },
+      "local",
+      false,
+    );
+    expect(localMissing.mode).toBe("unavailable");
   });
 });

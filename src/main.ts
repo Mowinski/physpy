@@ -51,6 +51,7 @@ import {
 import {
   MAX_PTT_DURATION_MS,
   PushToTalkRecorder,
+  describeVoiceSttMode,
   extractNotebookDictionary,
   transcribeAndRefineVoice,
   transcribeAudioToText,
@@ -335,6 +336,10 @@ const cfgAiSystemPromptInput = $<HTMLInputElement>("cfg-ai-system-prompt");
 const cfgVoiceSttEngineSelect = $<HTMLSelectElement>("cfg-voice-stt-engine");
 const cfgVoiceCloudFallbackCheck = $<HTMLInputElement>("cfg-voice-cloud-fallback");
 const cfgVoiceWhisperModelInput = $<HTMLInputElement>("cfg-voice-whisper-model");
+const btnCfgVoiceCheckStt = $<HTMLButtonElement>("btn-cfg-voice-check-stt");
+const cfgVoiceWhisperSizeSelect = $<HTMLSelectElement>("cfg-voice-whisper-size");
+const btnCfgVoiceInstallStt = $<HTMLButtonElement>("btn-cfg-voice-install-stt");
+const cfgVoiceSttStatusEl = $<HTMLSpanElement>("cfg-voice-stt-status");
 const btnVoicePtt = $<HTMLButtonElement>("btn-voice-ptt");
 const voicePttBar = $<HTMLDivElement>("voice-ptt-bar");
 const voicePttIndicator = $<HTMLSpanElement>("voice-ptt-indicator");
@@ -5329,7 +5334,8 @@ const CHECK_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="no
     btnAiVoice.classList.add("recording");
     aiStatusBar.hidden = false;
     aiStatusBar.className = "cell-ai-status loading";
-    aiStatusBar.textContent = "Listening… (release 🎙️ to transcribe)";
+    const sttSummary = getVoiceSttModeSummary();
+    aiStatusBar.textContent = `Listening… (${sttSummary.shortBadge})`;
     void cellVoiceRecorder
       .start(() => {
         void stopCellVoiceDictation();
@@ -9512,6 +9518,63 @@ async function initializeAppStartup() {
 
 // --- Voice Push-to-Talk (AP-11) ---------------------------------------------
 const voiceRecorder = new PushToTalkRecorder();
+let cachedLocalSttStatus: backend.LocalSttStatus | null = null;
+
+function getVoiceSttModeSummary() {
+  const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+  const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  return describeVoiceSttMode(cachedLocalSttStatus, sttEngine, cloudFallback);
+}
+
+function updateVoiceSttModeUi(): void {
+  const summary = getVoiceSttModeSummary();
+  cfgVoiceSttStatusEl.textContent = summary.detailMessage;
+  cfgVoiceSttStatusEl.className = `voice-stt-status-hint is-${summary.mode}`;
+  btnVoicePtt.title = `Push-to-Talk (Hold button or Alt+Space, max 60s)\n${summary.detailMessage}`;
+}
+
+async function refreshLocalSttStatus(): Promise<void> {
+  cfgVoiceSttStatusEl.textContent = "Checking local Whisper…";
+  cfgVoiceSttStatusEl.className = "voice-stt-status-hint";
+  try {
+    cachedLocalSttStatus = await backend.checkLocalSttStatus(
+      cfgVoiceWhisperModelInput.value.trim() || undefined,
+    );
+  } catch {
+    cachedLocalSttStatus = null;
+  }
+  updateVoiceSttModeUi();
+}
+
+btnCfgVoiceCheckStt.addEventListener("click", () => {
+  void refreshLocalSttStatus();
+});
+btnCfgVoiceInstallStt.addEventListener("click", async () => {
+  const size = (cfgVoiceWhisperSizeSelect.value || "base") as "tiny" | "base" | "small";
+  btnCfgVoiceInstallStt.disabled = true;
+  btnCfgVoiceCheckStt.disabled = true;
+  btnCfgVoiceInstallStt.textContent = "Installing…";
+  cfgVoiceSttStatusEl.textContent = `Installing faster-whisper (${size} model) into ~/.physpy/whisper-venv… this may take a minute.`;
+  cfgVoiceSttStatusEl.className = "voice-stt-status-hint";
+  try {
+    cachedLocalSttStatus = await backend.installLocalStt(size);
+    updateVoiceSttModeUi();
+  } catch (err) {
+    cfgVoiceSttStatusEl.textContent = `Installation failed: ${err instanceof Error ? err.message : String(err)}`;
+    cfgVoiceSttStatusEl.className = "voice-stt-status-hint is-unavailable";
+  } finally {
+    btnCfgVoiceInstallStt.disabled = false;
+    btnCfgVoiceCheckStt.disabled = false;
+    btnCfgVoiceInstallStt.textContent = "⬇ Install Local Whisper";
+  }
+});
+cfgVoiceSttEngineSelect.addEventListener("change", () => updateVoiceSttModeUi());
+cfgVoiceCloudFallbackCheck.addEventListener("change", () => updateVoiceSttModeUi());
+cfgVoiceWhisperModelInput.addEventListener("change", () => {
+  void refreshLocalSttStatus();
+});
+void refreshLocalSttStatus();
+
 let voicePttBusy = false;
 let voiceShortcutHeld = false;
 let voiceTimerInterval: ReturnType<typeof setInterval> | null = null;
@@ -9570,7 +9633,12 @@ async function startVoicePushToTalk(fromShortcut = false): Promise<void> {
   btnVoicePtt.setAttribute("aria-pressed", "true");
   voiceRecordStartMs = Date.now();
   const maxSec = Math.round(MAX_PTT_DURATION_MS / 1000);
-  setVoiceUiStatus("recording", `Listening… 00s / ${maxSec}s (release to transcribe)`, "Push-to-Talk");
+  const sttSummary = getVoiceSttModeSummary();
+  setVoiceUiStatus(
+    "recording",
+    `Listening… 00s / ${maxSec}s (release to transcribe)`,
+    sttSummary.shortBadge,
+  );
 
   if (voiceTimerInterval) clearInterval(voiceTimerInterval);
   voiceTimerInterval = setInterval(() => {

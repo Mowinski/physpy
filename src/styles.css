@@ -5656,3 +5656,23 @@ dialog.matrix-modal::backdrop {
 .voice-ptt-controls .primary {
   margin-left: auto;
 }
+
+.voice-stt-status-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #9da5b4;
+}
+
+.voice-stt-status-hint.is-local {
+  color: #98c379;
+}
+
+.voice-stt-status-hint.is-cloud {
+  color: #61afef;
+}
+
+.voice-stt-status-hint.is-unavailable {
+  color: #e5c07b;
+}

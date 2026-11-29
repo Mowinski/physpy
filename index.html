@@ -363,11 +363,23 @@
                   </div>
                   <div class="settings-field">
                     <label for="cfg-voice-whisper-model">Local Whisper Model Path (<code>voice_whisper_model</code>)</label>
-                    <input
-                      id="cfg-voice-whisper-model"
-                      type="text"
-                      placeholder="~/.physpy/models/ggml-base.bin (optional)"
-                    />
+                    <div class="dialog-input-group">
+                      <input
+                        id="cfg-voice-whisper-model"
+                        type="text"
+                        placeholder="~/.physpy/models/ggml-base.bin (optional)"
+                      />
+                      <button id="btn-cfg-voice-check-stt" type="button" title="Check if local Whisper is installed">↻ Check</button>
+                    </div>
+                    <div class="dialog-input-group" style="margin-top: 6px;">
+                      <select id="cfg-voice-whisper-size" class="settings-select" title="Whisper model size to install">
+                        <option value="tiny">tiny (~75 MB, fastest)</option>
+                        <option value="base" selected>base (~142 MB, recommended)</option>
+                        <option value="small">small (~466 MB, higher accuracy)</option>
+                      </select>
+                      <button id="btn-cfg-voice-install-stt" type="button" class="primary" title="Install local faster-whisper + model into ~/.physpy/whisper-venv">⬇ Install Local Whisper</button>
+                    </div>
+                    <span id="cfg-voice-stt-status" class="voice-stt-status-hint">Checking local Whisper…</span>
                   </div>
                 </div>
 
