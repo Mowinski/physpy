@@ -36,6 +36,15 @@ import {
 } from "./variableDescriptions";
 import { toRelativePath } from "./pathUtils";
 import {
+  type AiChatContextFile,
+  type AttachedFileDescriptor,
+  collectWorkspaceTextFiles,
+  computeLineDiffSummary,
+  isAttachableTextPath,
+  resolveAttachedFileTarget,
+  splitAiChatSegments,
+} from "./aiChatContext";
+import {
   generateStaticNotebookHtml,
   type CodeExportVisibility,
 } from "./htmlExport";
@@ -9094,6 +9103,8 @@ interface AiChatSession {
   id: string;
   title: string;
   messages: backend.AiChatMessage[];
+  attachedFiles?: string[];
+  appliedEdits?: Record<string, string>;
   createdAt: number;
 }
 
@@ -9101,6 +9112,8 @@ const AI_CHAT_STORAGE_KEY = "physpy_ai_chat_sessions_v1";
 let aiChatSessions: AiChatSession[] = [];
 let activeAiChatSessionId = "";
 let aiChatBusy = false;
+const aiChatFileLenCache = new Map<string, number>();
+let aiChatWorkspaceFilesCache: backend.DirEntryItem[] = [];
 
 function loadAiChatSessions(): void {
   try {
@@ -9181,6 +9194,283 @@ function deleteAiChatSession(sessionId: string): void {
   renderAiChatPane();
 }
 
+function getAiChatFileDisplayPath(filePath: string): string {
+  if (rootDir) {
+    const rel = toRelativePath(rootDir, filePath);
+    if (rel && !rel.startsWith("..")) return rel;
+  }
+  return filePath.split(/[\\/]/).pop() || filePath;
+}
+
+function getAttachableOpenTabs(): TabDoc[] {
+  return tabs.filter(
+    (t) =>
+      t.kind !== "settings" &&
+      t.kind !== "image" &&
+      t.kind !== "pdf" &&
+      (!t.path || isAttachableTextPath(t.path)),
+  );
+}
+
+function getTabLiveContent(tab: TabDoc): string {
+  if (tab.id === activeTabId) {
+    return getActiveTabSerializedContent();
+  }
+  return tab.content;
+}
+
+function getSessionAttachedDescriptors(session: AiChatSession): AttachedFileDescriptor[] {
+  const keys = session.attachedFiles ?? [];
+  const out: AttachedFileDescriptor[] = [];
+  for (const key of keys) {
+    if (key.startsWith("tab:")) {
+      const tabId = Number(key.slice(4));
+      const tab = tabs.find((t) => t.id === tabId);
+      if (!tab) continue;
+      out.push({
+        key,
+        path: tab.path,
+        displayPath: tab.path ? getAiChatFileDisplayPath(tab.path) : tab.untitledName,
+      });
+    } else {
+      out.push({
+        key,
+        path: key,
+        displayPath: getAiChatFileDisplayPath(key),
+      });
+    }
+  }
+  return out;
+}
+
+async function readAttachedDescriptorContent(desc: AttachedFileDescriptor): Promise<string> {
+  if (desc.key.startsWith("tab:")) {
+    const tabId = Number(desc.key.slice(4));
+    const tab = tabs.find((t) => t.id === tabId);
+    const content = tab ? getTabLiveContent(tab) : "";
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  const openTab = desc.path ? tabs.find((t) => t.path === desc.path) : undefined;
+  if (openTab) {
+    const content = getTabLiveContent(openTab);
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  if (desc.path && backend.inTauri) {
+    const content = await backend.readFileByPath(desc.path);
+    aiChatFileLenCache.set(desc.key, Math.min(content.length, 20000));
+    return content;
+  }
+  return "";
+}
+
+async function applyContentToAttachedTarget(
+  target: AttachedFileDescriptor,
+  newContent: string,
+): Promise<string> {
+  const previousContent = await readAttachedDescriptorContent(target);
+  const openTab = target.key.startsWith("tab:")
+    ? tabs.find((t) => t.id === Number(target.key.slice(4)))
+    : target.path
+      ? tabs.find((t) => t.path === target.path)
+      : undefined;
+
+  if (openTab) {
+    openTab.content = newContent;
+    if (openTab.id === activeTabId) {
+      if (openTab.kind === "csv") {
+        getCsvEditor().load(newContent, {
+          path: openTab.path,
+          delimiter: openTab.csvDelimiter,
+          hasHeader: openTab.csvHasHeader ?? true,
+          dirty: !openTab.path,
+        });
+      } else if (openTab.kind === "latex") {
+        getLatexEditor().load(newContent, {
+          path: openTab.path,
+          dirty: !openTab.path,
+        });
+      } else {
+        loadDocumentIntoCells(newContent, openTab.collapsedCells, openTab.savedOutputs, openTab.id);
+      }
+    }
+    if (openTab.path && backend.inTauri) {
+      await backend.writeFileByPath(openTab.path, newContent);
+      openTab.dirty = false;
+      if (openTab.id === activeTabId) {
+        dirty = false;
+        updateTitle();
+      }
+    } else {
+      openTab.dirty = true;
+      if (openTab.id === activeTabId) {
+        markDirty();
+      }
+    }
+    renderTabsBar();
+  } else if (target.path && backend.inTauri) {
+    await backend.writeFileByPath(target.path, newContent);
+    void refreshFileTree();
+  } else {
+    throw new Error(`Cannot write to "${target.displayPath}" outside Tauri desktop runtime.`);
+  }
+
+  aiChatFileLenCache.set(target.key, Math.min(newContent.length, 20000));
+  updateAiChatTokenEstimate();
+  return previousContent;
+}
+
+function toggleSessionAttachedFile(key: string): void {
+  const session = getActiveAiChatSession();
+  const list = session.attachedFiles ? [...session.attachedFiles] : [];
+  const idx = list.indexOf(key);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(key);
+  }
+  session.attachedFiles = list;
+  saveAiChatSessions();
+  renderAiChatAttachments();
+  const desc = getSessionAttachedDescriptors(session).find((d) => d.key === key);
+  if (desc) {
+    void readAttachedDescriptorContent(desc).then(() => updateAiChatTokenEstimate());
+  } else {
+    updateAiChatTokenEstimate();
+  }
+}
+
+function renderAiChatAttachments(): void {
+  const container = $("ai-chat-attachments");
+  const attachBtn = $("btn-ai-chat-attach");
+  const session = getActiveAiChatSession();
+  const descriptors = getSessionAttachedDescriptors(session);
+
+  attachBtn.textContent =
+    descriptors.length > 0 ? `📎 Files (${descriptors.length})` : "📎 Files";
+
+  container.innerHTML = "";
+  if (descriptors.length === 0) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  for (const desc of descriptors) {
+    const chip = document.createElement("span");
+    chip.className = "ai-chat-file-chip";
+    chip.title = desc.path ?? desc.displayPath;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "ai-chat-file-chip-name";
+    nameSpan.textContent = desc.displayPath;
+    chip.append(nameSpan);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "ai-chat-file-chip-remove";
+    removeBtn.textContent = "✕";
+    removeBtn.title = `Remove ${desc.displayPath} from AI context`;
+    removeBtn.addEventListener("click", () => {
+      toggleSessionAttachedFile(desc.key);
+      if (!$("ai-chat-file-picker").hidden) {
+        renderAiChatFilePickerList();
+      }
+    });
+    chip.append(removeBtn);
+    container.append(chip);
+  }
+}
+
+function renderAiChatFilePickerList(): void {
+  const listEl = $("ai-chat-file-picker-list");
+  const filterVal = $<HTMLInputElement>("ai-chat-file-filter").value.trim().toLowerCase();
+  const session = getActiveAiChatSession();
+  const attachedSet = new Set(session.attachedFiles ?? []);
+
+  const items: { key: string; label: string; badge: string; title: string }[] = [];
+  const seenPaths = new Set<string>();
+
+  for (const tab of getAttachableOpenTabs()) {
+    const key = tab.path ?? `tab:${tab.id}`;
+    if (tab.path) seenPaths.add(tab.path);
+    const label = tab.path ? getAiChatFileDisplayPath(tab.path) : tab.untitledName;
+    items.push({
+      key,
+      label,
+      badge: tab.id === activeTabId ? "active tab" : "open tab",
+      title: tab.path ?? tab.untitledName,
+    });
+  }
+
+  for (const entry of aiChatWorkspaceFilesCache) {
+    if (seenPaths.has(entry.path)) continue;
+    const label = getAiChatFileDisplayPath(entry.path);
+    items.push({
+      key: entry.path,
+      label,
+      badge: "workspace",
+      title: entry.path,
+    });
+  }
+
+  const filtered = filterVal
+    ? items.filter(
+        (it) =>
+          it.label.toLowerCase().includes(filterVal) ||
+          it.title.toLowerCase().includes(filterVal),
+      )
+    : items;
+
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "ai-chat-file-picker-empty";
+    empty.textContent = items.length === 0 ? "No open tabs or workspace files found." : "No matching files.";
+    listEl.append(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const row = document.createElement("label");
+    row.className = "ai-chat-file-picker-item";
+    row.title = item.title;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = attachedSet.has(item.key);
+    cb.addEventListener("change", () => {
+      toggleSessionAttachedFile(item.key);
+    });
+
+    const pathSpan = document.createElement("span");
+    pathSpan.className = "ai-chat-file-picker-path";
+    pathSpan.textContent = item.label;
+
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = "ai-chat-file-picker-badge";
+    badgeSpan.textContent = item.badge;
+
+    row.append(cb, pathSpan, badgeSpan);
+    listEl.append(row);
+  }
+}
+
+async function openAiChatFilePicker(): Promise<void> {
+  const picker = $("ai-chat-file-picker");
+  picker.hidden = false;
+  if (rootDir && backend.inTauri) {
+    aiChatWorkspaceFilesCache = (await collectWorkspaceTextFiles(
+      rootDir,
+      backend.listDir,
+    )) as backend.DirEntryItem[];
+  } else {
+    aiChatWorkspaceFilesCache = [];
+  }
+  renderAiChatFilePickerList();
+  $<HTMLInputElement>("ai-chat-file-filter").focus();
+}
+
 function updateAiChatTokenEstimate(): void {
   const estEl = $("ai-chat-token-est");
   const inputEl = $<HTMLTextAreaElement>("ai-chat-input");
@@ -9199,6 +9489,14 @@ function updateAiChatTokenEstimate(): void {
     chars += Math.min(nb.length, 16000);
     for (const [k, v] of Object.entries(sessionRuntimeExports)) {
       chars += k.length + v.length + 4;
+    }
+  }
+  for (const desc of getSessionAttachedDescriptors(session)) {
+    if (desc.key.startsWith("tab:")) {
+      const tab = tabs.find((t) => t.id === Number(desc.key.slice(4)));
+      if (tab) chars += Math.min(getTabLiveContent(tab).length, 20000);
+    } else {
+      chars += aiChatFileLenCache.get(desc.key) ?? 0;
     }
   }
   const approxTokens = Math.max(1, Math.round(chars / 4));
@@ -9249,16 +9547,17 @@ function renderAiChatPane(): void {
   }
 
   messagesEl.innerHTML = "";
+  const attachedDescriptors = getSessionAttachedDescriptors(active);
   if (active.messages.length === 0) {
     const empty = document.createElement("div");
     empty.className = "ai-chat-empty";
     empty.innerHTML =
       "<strong>New AI Chat Session</strong><br/>" +
-      "Ask questions about physics, formulas, units, plots, or request PhysPy code snippets.<br/>" +
-      "Uses your configured Gemini API key from Settings.";
+      "Ask questions about physics, formulas, units, plots, or attach files via <strong>📎 Files</strong>.<br/>" +
+      "AI can read and propose edits to your attached files.";
     messagesEl.append(empty);
   } else {
-    for (const msg of active.messages) {
+    active.messages.forEach((msg, msgIdx) => {
       const card = document.createElement("div");
       card.className = `ai-chat-msg ${msg.role === "user" ? "ai-chat-msg-user" : "ai-chat-msg-assistant"}`;
 
@@ -9284,55 +9583,159 @@ function renderAiChatPane(): void {
       if (msg.role === "user") {
         body.textContent = msg.content;
       } else {
-        body.innerHTML = renderMarkdownWithLatex(msg.content);
-        body.querySelectorAll("pre").forEach((preEl) => {
-          const codeText = (preEl.textContent ?? "").trim();
-          if (!codeText) return;
-          const bar = document.createElement("div");
-          bar.className = "ai-chat-code-toolbar";
+        const segments = splitAiChatSegments(msg.content);
+        for (const seg of segments) {
+          if (seg.kind === "markdown") {
+            const mdWrap = document.createElement("div");
+            mdWrap.innerHTML = renderMarkdownWithLatex(seg.text);
+            mdWrap.querySelectorAll("pre").forEach((preEl) => {
+              const codeText = (preEl.textContent ?? "").trim();
+              if (!codeText) return;
+              const bar = document.createElement("div");
+              bar.className = "ai-chat-code-toolbar";
 
-          const btnCopy = document.createElement("button");
-          btnCopy.type = "button";
-          btnCopy.className = "ai-chat-code-btn";
-          btnCopy.textContent = "📋 Copy";
-          btnCopy.addEventListener("click", async () => {
-            try {
-              await navigator.clipboard.writeText(codeText);
-              btnCopy.textContent = "✓ Copied";
-              setTimeout(() => {
-                btnCopy.textContent = "📋 Copy";
-              }, 1100);
-            } catch {
-              // Ignore clipboard errors
-            }
-          });
+              const btnCopy = document.createElement("button");
+              btnCopy.type = "button";
+              btnCopy.className = "ai-chat-code-btn";
+              btnCopy.textContent = "📋 Copy";
+              btnCopy.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(codeText);
+                  btnCopy.textContent = "✓ Copied";
+                  setTimeout(() => {
+                    btnCopy.textContent = "📋 Copy";
+                  }, 1100);
+                } catch {
+                  // Ignore clipboard errors
+                }
+              });
 
-          const btnInsert = document.createElement("button");
-          btnInsert.type = "button";
-          btnInsert.className = "ai-chat-code-btn";
-          btnInsert.textContent = "+ Cell";
-          btnInsert.title = "Insert as a new code cell in the notebook";
-          btnInsert.addEventListener("click", () => {
-            const newCell = createCellCard({
-              kind: "code",
-              title: "AI Snippet",
-              source: codeText + "\n",
+              const btnInsert = document.createElement("button");
+              btnInsert.type = "button";
+              btnInsert.className = "ai-chat-code-btn";
+              btnInsert.textContent = "+ Cell";
+              btnInsert.title = "Insert as a new code cell in the notebook";
+              btnInsert.addEventListener("click", () => {
+                const newCell = createCellCard({
+                  kind: "code",
+                  title: "AI Snippet",
+                  source: codeText + "\n",
+                });
+                markDirty();
+                newCell.view.focus();
+                setStatus("Inserted AI code block as a new cell");
+              });
+
+              bar.append(btnCopy, btnInsert);
+              preEl.parentElement?.insertBefore(bar, preEl);
             });
-            markDirty();
-            newCell.view.focus();
-            setStatus("Inserted AI code block as a new cell");
-          });
+            body.append(mdWrap);
+          } else {
+            const { edit } = seg;
+            const editKey = `${msgIdx}:${edit.id}`;
+            const target = resolveAttachedFileTarget(edit.path, attachedDescriptors);
+            const isApplied = Boolean(active.appliedEdits && editKey in active.appliedEdits);
 
-          bar.append(btnCopy, btnInsert);
-          preEl.parentElement?.insertBefore(bar, preEl);
-        });
+            const editCard = document.createElement("div");
+            editCard.className = "ai-chat-edit-card";
+
+            const editHead = document.createElement("div");
+            editHead.className = "ai-chat-edit-header";
+
+            const titleSpan = document.createElement("span");
+            titleSpan.className = "ai-chat-edit-title";
+            titleSpan.textContent = `📝 ${target ? target.displayPath : edit.path}`;
+            titleSpan.title = target?.path ?? edit.path;
+
+            const statsSpan = document.createElement("span");
+            statsSpan.className = "ai-chat-edit-stats";
+            statsSpan.textContent = target ? `${edit.content.split("\n").length} lines` : "Not attached";
+
+            const actions = document.createElement("div");
+            actions.className = "ai-chat-edit-actions";
+
+            const btnApply = document.createElement("button");
+            btnApply.type = "button";
+            btnApply.className = `ai-chat-edit-apply-btn${isApplied ? " applied" : ""}`;
+            btnApply.textContent = isApplied ? "✓ Applied" : "Apply";
+            btnApply.disabled = !target || isApplied;
+            btnApply.title = target
+              ? `Apply proposed changes to ${target.displayPath}`
+              : "Attach this file to AI Chat context to allow applying edits";
+
+            btnApply.addEventListener("click", async () => {
+              if (!target) return;
+              btnApply.disabled = true;
+              try {
+                const prev = await applyContentToAttachedTarget(target, edit.content);
+                if (!active.appliedEdits) active.appliedEdits = {};
+                active.appliedEdits[editKey] = prev;
+                saveAiChatSessions();
+                setStatus(`Applied AI edit to ${target.displayPath}`);
+                renderAiChatPane();
+              } catch (err) {
+                setStatus(`Failed to apply edit: ${String(err)}`);
+                btnApply.disabled = false;
+              }
+            });
+
+            actions.append(btnApply);
+
+            if (isApplied && target) {
+              const btnRevert = document.createElement("button");
+              btnRevert.type = "button";
+              btnRevert.className = "ai-chat-edit-revert-btn";
+              btnRevert.textContent = "↩ Revert";
+              btnRevert.title = `Restore ${target.displayPath} to its previous content`;
+              btnRevert.addEventListener("click", async () => {
+                const prev = active.appliedEdits?.[editKey];
+                if (prev === undefined) return;
+                btnRevert.disabled = true;
+                try {
+                  await applyContentToAttachedTarget(target, prev);
+                  delete active.appliedEdits![editKey];
+                  saveAiChatSessions();
+                  setStatus(`Reverted AI edit on ${target.displayPath}`);
+                  renderAiChatPane();
+                } catch (err) {
+                  setStatus(`Failed to revert edit: ${String(err)}`);
+                  btnRevert.disabled = false;
+                }
+              });
+              actions.append(btnRevert);
+            }
+
+            if (target) {
+              void readAttachedDescriptorContent(target).then((currentContent) => {
+                const diff = computeLineDiffSummary(currentContent, edit.content);
+                if (!diff.changed) {
+                  statsSpan.textContent = isApplied ? "applied" : "no changes";
+                } else {
+                  statsSpan.textContent = `+${diff.added} / -${diff.removed}`;
+                }
+              });
+            }
+
+            editHead.append(titleSpan, statsSpan, actions);
+
+            const previewPre = document.createElement("pre");
+            previewPre.className = "ai-chat-edit-preview";
+            const previewCode = document.createElement("code");
+            previewCode.textContent = edit.content;
+            previewPre.append(previewCode);
+
+            editCard.append(editHead, previewPre);
+            body.append(editCard);
+          }
+        }
       }
       card.append(body);
       messagesEl.append(card);
-    }
+    });
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  renderAiChatAttachments();
   updateAiChatTokenEstimate();
 }
 
@@ -9365,6 +9768,20 @@ async function sendAiChatMessage(): Promise<void> {
           .join("\n\n")
       : "";
     const exportsPayload = includeCtx ? { ...sessionRuntimeExports } : {};
+    const attachedDescriptors = getSessionAttachedDescriptors(session);
+    const contextFiles: AiChatContextFile[] = [];
+    for (const desc of attachedDescriptors) {
+      try {
+        const content = await readAttachedDescriptorContent(desc);
+        contextFiles.push({
+          path: desc.displayPath,
+          content,
+          editable: true,
+        });
+      } catch {
+        // Skip unreadable files
+      }
+    }
 
     const activeProvider = (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase();
     const res =
@@ -9373,12 +9790,14 @@ async function sendAiChatMessage(): Promise<void> {
             messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
             notebookSource,
             exports: exportsPayload,
+            contextFiles,
             extraSystemPrompt: currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
           })
         : await backend.aiChat({
             messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
             notebookSource,
             exports: exportsPayload,
+            contextFiles,
             workspaceDir: rootDir,
           });
 
@@ -9436,6 +9855,44 @@ function initAiChatSidebar(): void {
 
   $("btn-ai-chat-send").addEventListener("click", () => {
     void sendAiChatMessage();
+  });
+
+  $("btn-ai-chat-attach").addEventListener("click", () => {
+    const picker = $("ai-chat-file-picker");
+    if (picker.hidden) {
+      void openAiChatFilePicker();
+    } else {
+      picker.hidden = true;
+    }
+  });
+
+  $("btn-ai-chat-close-picker").addEventListener("click", () => {
+    $("ai-chat-file-picker").hidden = true;
+  });
+
+  $("ai-chat-file-filter").addEventListener("input", () => {
+    renderAiChatFilePickerList();
+  });
+
+  $("btn-ai-chat-browse").addEventListener("click", async () => {
+    const picked = await backend.pickContextFiles();
+    if (picked.length === 0) return;
+    const session = getActiveAiChatSession();
+    const list = session.attachedFiles ? [...session.attachedFiles] : [];
+    for (const p of picked) {
+      if (!list.includes(p)) list.push(p);
+    }
+    session.attachedFiles = list;
+    saveAiChatSessions();
+    renderAiChatAttachments();
+    if (!$("ai-chat-file-picker").hidden) {
+      renderAiChatFilePickerList();
+    }
+    for (const desc of getSessionAttachedDescriptors(session)) {
+      if (picked.includes(desc.key)) {
+        void readAttachedDescriptorContent(desc).then(() => updateAiChatTokenEstimate());
+      }
+    }
   });
 
   const btnAiChatVoice = $<HTMLButtonElement>("btn-ai-chat-voice");

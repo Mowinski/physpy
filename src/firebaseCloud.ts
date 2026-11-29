@@ -274,10 +274,17 @@ export async function callCloudAiAssist(
   return (await res.json()) as CloudAiAssistResult;
 }
 
+export interface CloudAiChatContextFile {
+  path: string;
+  content: string;
+  editable?: boolean;
+}
+
 export interface CloudAiChatParams {
   messages: { role: string; content: string }[];
   notebookSource: string;
   exports: Record<string, string>;
+  contextFiles?: CloudAiChatContextFile[];
   extraSystemPrompt?: string;
   model?: string;
 }

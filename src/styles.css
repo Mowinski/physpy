@@ -4637,8 +4637,231 @@ dialog.matrix-modal::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
   color: #9da5b4;
+}
+
+.ai-chat-attach-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: #21252b;
+  color: #abb2bf;
+  border: 1px solid #333842;
+  cursor: pointer;
+}
+
+.ai-chat-attach-btn:hover {
+  background: #2c313a;
+  color: #e5e9f0;
+}
+
+.ai-chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 64px;
+  overflow-y: auto;
+}
+
+.ai-chat-attachments[hidden] {
+  display: none;
+}
+
+.ai-chat-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #232a36;
+  border: 1px solid #3b475c;
+  color: #cdd6f4;
+  font-size: 11px;
+  max-width: 100%;
+}
+
+.ai-chat-file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.ai-chat-file-chip-remove {
+  background: transparent;
+  border: none;
+  color: #7f848e;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.ai-chat-file-chip-remove:hover {
+  color: #e06c75;
+}
+
+.ai-chat-file-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  background: #14161a;
+  border: 1px solid #333842;
+  border-radius: 6px;
+  max-height: 190px;
+}
+
+.ai-chat-file-picker[hidden] {
+  display: none;
+}
+
+.ai-chat-file-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ai-chat-file-filter {
+  flex: 1;
+  min-width: 0;
+  background: #1d2026;
+  color: #dcdfe4;
+  border: 1px solid #333842;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+.ai-chat-file-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 135px;
+}
+
+.ai-chat-file-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  color: #c8ccd4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ai-chat-file-picker-item:hover {
+  background: #232730;
+}
+
+.ai-chat-file-picker-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat-file-picker-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #283142;
+  color: #82aaff;
+  flex-shrink: 0;
+}
+
+.ai-chat-file-picker-empty {
+  font-size: 11px;
+  color: #7f848e;
+  padding: 6px;
+  text-align: center;
+}
+
+.ai-chat-edit-card {
+  margin: 8px 0;
+  border: 1px solid #38465a;
+  border-radius: 6px;
+  background: #15181e;
+  overflow: hidden;
+}
+
+.ai-chat-edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #1d222b;
+  border-bottom: 1px solid #2c313a;
+  font-size: 11.5px;
+}
+
+.ai-chat-edit-title {
+  font-family: var(--editor-font-family);
+  color: #e5c07b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat-edit-stats {
+  font-family: var(--editor-font-family);
+  font-size: 10.5px;
+  color: #9da5b4;
+  flex-shrink: 0;
+}
+
+.ai-chat-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ai-chat-edit-apply-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: #2b4c3b;
+  color: #98c379;
+  border: 1px solid #3e6b52;
+  cursor: pointer;
+}
+
+.ai-chat-edit-apply-btn:hover:not(:disabled) {
+  background: #355e49;
+}
+
+.ai-chat-edit-apply-btn.applied {
+  background: #232a36;
+  color: #98c379;
+  border-color: #3b475c;
+  cursor: default;
+}
+
+.ai-chat-edit-revert-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: #2c2426;
+  color: #e06c75;
+  border: 1px solid #523539;
+  cursor: pointer;
+}
+
+.ai-chat-edit-preview {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 11.5px;
+  background: #121418;
 }
 
 .ai-chat-ctx-toggle {
