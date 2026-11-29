@@ -2650,7 +2650,7 @@ async fn build_latex(
         let bin_path = resolve_latex_binary(chosen_engine);
         let current_path_env = std::env::var("PATH").unwrap_or_default();
         let augmented_path = format!(
-            "/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:{current_path_env}"
+            "/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:{current_path_env}"
         );
 
         let mut output = build_latex_command(
