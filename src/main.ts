@@ -5288,25 +5288,11 @@ const CHECK_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="no
         aiStatusBar.textContent = "Recording was too short. Hold 🎙️ while speaking.";
         return;
       }
-      const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
-      const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
-      const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
-      const codeSources = cells
-        .filter((c) => c.kind === "code")
-        .map((c) => c.view.state.doc.toString());
-      const dictionaryTerms = extractNotebookDictionary(
-        codeSources,
-        Object.keys(sessionRuntimeExports),
-      );
-      const res = await transcribeAudioToText({
+      const res = await transcribePromptDictation(
         audio,
-        sttEngine,
-        cloudFallback,
-        whisperModelPath,
-        dictionaryTerms,
-        hasActiveCell: true,
-        activeCellPreview: state.view.state.doc.toString().slice(0, 400),
-      });
+        true,
+        state.view.state.doc.toString().slice(0, 400),
+      );
       const existing = aiPromptInput.value.trim();
       aiPromptInput.value = existing ? `${existing} ${res.transcript}` : res.transcript;
       aiPromptInput.style.height = "auto";
@@ -9213,6 +9199,65 @@ function initAiChatSidebar(): void {
     void sendAiChatMessage();
   });
 
+  const btnAiChatVoice = $<HTMLButtonElement>("btn-ai-chat-voice");
+  const aiChatStatusEl = $("ai-chat-status");
+  const aiChatVoiceRecorder = new PushToTalkRecorder();
+  let aiChatVoiceBusy = false;
+
+  const stopAiChatVoice = async () => {
+    btnAiChatVoice.classList.remove("recording");
+    if (!aiChatVoiceRecorder.isRecording) return;
+    aiChatVoiceBusy = true;
+    btnAiChatVoice.disabled = true;
+    aiChatStatusEl.textContent = "Transcribing voice…";
+    try {
+      const audio = await aiChatVoiceRecorder.stop();
+      if (audio.blob.size < 128) {
+        aiChatStatusEl.textContent = "Recording too short. Hold 🎙️ while speaking.";
+        return;
+      }
+      const res = await transcribePromptDictation(audio, false);
+      const chatInput = $<HTMLTextAreaElement>("ai-chat-input");
+      const existing = chatInput.value.trim();
+      chatInput.value = existing ? `${existing} ${res.transcript}` : res.transcript;
+      updateAiChatTokenEstimate();
+      aiChatStatusEl.textContent = `Dictated (${res.sttEngineUsed}) — press Enter to send.`;
+      chatInput.focus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== "RECORDING_CANCELLED") {
+        aiChatStatusEl.textContent = msg;
+      }
+    } finally {
+      aiChatVoiceBusy = false;
+      btnAiChatVoice.disabled = false;
+    }
+  };
+
+  btnAiChatVoice.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || aiChatVoiceBusy || aiChatBusy || aiChatVoiceRecorder.isRecording) return;
+    e.preventDefault();
+    btnAiChatVoice.classList.add("recording");
+    const sttSummary = getVoiceSttModeSummary();
+    aiChatStatusEl.textContent = `Listening… (${sttSummary.shortBadge})`;
+    void aiChatVoiceRecorder
+      .start(() => {
+        void stopAiChatVoice();
+      })
+      .catch((err) => {
+        btnAiChatVoice.classList.remove("recording");
+        aiChatStatusEl.textContent = err instanceof Error ? err.message : String(err);
+      });
+  });
+
+  const releaseAiChatVoice = () => {
+    if (aiChatVoiceRecorder.isRecording) {
+      void stopAiChatVoice();
+    }
+  };
+  btnAiChatVoice.addEventListener("pointerup", releaseAiChatVoice);
+  btnAiChatVoice.addEventListener("pointercancel", releaseAiChatVoice);
+
   const inputEl = $<HTMLTextAreaElement>("ai-chat-input");
   inputEl.addEventListener("input", () => {
     updateAiChatTokenEstimate();
@@ -9524,6 +9569,32 @@ function getVoiceSttModeSummary() {
   const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
   const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
   return describeVoiceSttMode(cachedLocalSttStatus, sttEngine, cloudFallback);
+}
+
+async function transcribePromptDictation(
+  audio: { blob: Blob; mimeType: string; durationMs: number },
+  hasActiveCell: boolean,
+  activeCellPreview?: string,
+) {
+  const sttEngine = (cfgVoiceSttEngineSelect.value || "auto") as VoiceSttEngine;
+  const cloudFallback = cfgVoiceCloudFallbackCheck.checked;
+  const whisperModelPath = cfgVoiceWhisperModelInput.value.trim() || undefined;
+  const codeSources = cells
+    .filter((c) => c.kind === "code")
+    .map((c) => c.view.state.doc.toString());
+  const dictionaryTerms = extractNotebookDictionary(
+    codeSources,
+    Object.keys(sessionRuntimeExports),
+  );
+  return transcribeAudioToText({
+    audio,
+    sttEngine,
+    cloudFallback,
+    whisperModelPath,
+    dictionaryTerms,
+    hasActiveCell,
+    activeCellPreview,
+  });
 }
 
 function updateVoiceSttModeUi(): void {
