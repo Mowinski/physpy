@@ -5011,6 +5011,47 @@ dialog.matrix-modal::backdrop {
   border-color: #61afef;
 }
 
+dialog.latex-config-modal {
+  width: 540px;
+}
+
+.latex-config-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.latex-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.latex-config-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.latex-config-hint {
+  font-size: 11.5px;
+  color: #9da5b4;
+}
+
+.latex-config-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.latex-config-input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
 .latex-small-btn {
   font-size: 11.5px;
   padding: 4px 8px;

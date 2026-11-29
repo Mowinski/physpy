@@ -2525,14 +2525,38 @@ fn has_save_error_files(work_dir: &Path) -> bool {
         .any(|e| e.file_name().to_string_lossy().ends_with("-SAVE-ERROR"))
 }
 
-/// Remove LaTeX/latexmk/biber auxiliary and stale error files in `work_dir` for `target_file`,
-/// preserving `.tex`, `.bib`, and `.pdf` files.
-fn clean_latex_aux_files(work_dir: &Path, target_file: &Path) -> Vec<String> {
-    let mut removed = Vec::new();
-    let stem = target_file
-        .file_stem()
+fn resolve_latex_jobname(output_name: Option<&str>) -> Option<String> {
+    let trimmed = output_name.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_ext = if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".pdf") {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let clean_name = Path::new(without_ext)
+        .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let clean_trimmed = clean_name.trim();
+    if clean_trimmed.is_empty() {
+        None
+    } else {
+        Some(clean_trimmed.to_string())
+    }
+}
+
+/// Remove LaTeX/latexmk/biber auxiliary and stale error files in `work_dir` for `target_file`
+/// (or custom `output_name`), preserving `.tex`, `.bib`, and `.pdf` files.
+fn clean_latex_aux_files(work_dir: &Path, target_file: &Path, output_name: Option<&str>) -> Vec<String> {
+    let mut removed = Vec::new();
+    let stem = resolve_latex_jobname(output_name).unwrap_or_else(|| {
+        target_file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
 
     if !stem.is_empty() {
         let aux_exts = [
@@ -2596,6 +2620,7 @@ fn build_latex_command(
     augmented_path: &str,
     chosen_engine: &str,
     file_name: &str,
+    jobname: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(bin_path);
     cmd.current_dir(work_dir).env("PATH", augmented_path);
@@ -2604,14 +2629,16 @@ fn build_latex_command(
         cmd.arg("-pdf")
             .arg("-interaction=nonstopmode")
             .arg("-halt-on-error")
-            .arg("-file-line-error")
-            .arg(file_name);
+            .arg("-file-line-error");
     } else {
         cmd.arg("-interaction=nonstopmode")
             .arg("-halt-on-error")
-            .arg("-file-line-error")
-            .arg(file_name);
+            .arg("-file-line-error");
     }
+    if let Some(name) = jobname {
+        cmd.arg(format!("-jobname={name}"));
+    }
+    cmd.arg(file_name);
     cmd
 }
 
@@ -2619,10 +2646,11 @@ fn build_latex_command(
 async fn clean_latex(
     target_path: String,
     base_dir: Option<String>,
+    output_name: Option<String>,
 ) -> Result<LatexCleanResult, String> {
     blocking(move || {
         let (resolved, work_dir, _) = resolve_latex_target(&target_path, base_dir.as_deref())?;
-        let removed = clean_latex_aux_files(&work_dir, &resolved);
+        let removed = clean_latex_aux_files(&work_dir, &resolved, output_name.as_deref());
         Ok(LatexCleanResult {
             removed,
             resolved_target: resolved.to_string_lossy().into_owned(),
@@ -2636,10 +2664,12 @@ async fn build_latex(
     target_path: String,
     base_dir: Option<String>,
     engine: Option<String>,
+    output_name: Option<String>,
 ) -> Result<LatexBuildResult, String> {
     blocking(move || {
         let (resolved, work_dir, file_name) =
             resolve_latex_target(&target_path, base_dir.as_deref())?;
+        let custom_jobname = resolve_latex_jobname(output_name.as_deref());
 
         let chosen_engine = engine
             .as_deref()
@@ -2659,6 +2689,7 @@ async fn build_latex(
             &augmented_path,
             chosen_engine,
             &file_name,
+            custom_jobname.as_deref(),
         )
         .output()
         .map_err(|e| {
@@ -2673,7 +2704,7 @@ async fn build_latex(
             let stdout_initial = String::from_utf8_lossy(&output.stdout);
             let stderr_initial = String::from_utf8_lossy(&output.stderr);
             if should_retry_latexmk_after_clean(&work_dir, &stdout_initial, &stderr_initial) {
-                let removed = clean_latex_aux_files(&work_dir, &resolved);
+                let removed = clean_latex_aux_files(&work_dir, &resolved, custom_jobname.as_deref());
                 auto_cleaned_note = format!(
                     "[{chosen_engine}] Detected stale/corrupted auxiliary files (removed {} file(s)); retried clean build.\n",
                     removed.len()
@@ -2684,6 +2715,7 @@ async fn build_latex(
                     &augmented_path,
                     chosen_engine,
                     &file_name,
+                    custom_jobname.as_deref(),
                 )
                 .output()
                 .map_err(|e| {
@@ -2698,7 +2730,10 @@ async fn build_latex(
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let success = output.status.success();
-        let pdf_candidate = resolved.with_extension("pdf");
+        let pdf_candidate = match custom_jobname {
+            Some(ref job) => work_dir.join(format!("{job}.pdf")),
+            None => resolved.with_extension("pdf"),
+        };
         let pdf_path = if pdf_candidate.is_file() {
             Some(pdf_candidate.to_string_lossy().into_owned())
         } else {
