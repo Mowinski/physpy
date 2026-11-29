@@ -1,0 +1,1151 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PhysPy Admin — Zarządzanie kontami</title>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --surface: #1e293b;
+        --surface-alt: #162032;
+        --border: #334155;
+        --text: #e2e8f0;
+        --text-strong: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --accent-strong: #0284c7;
+        --success-bg: rgba(34, 197, 94, 0.16);
+        --success-text: #4ade80;
+        --danger-bg: rgba(239, 68, 68, 0.16);
+        --danger-text: #f87171;
+        --warn-bg: rgba(245, 158, 11, 0.16);
+        --warn-text: #fbbf24;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+        min-height: 100vh;
+      }
+
+      .app-shell {
+        max-width: 1180px;
+        margin-inline: auto;
+        padding: 1.5rem 1rem 3rem;
+      }
+
+      header.topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-block-end: 1.5rem;
+        padding-block-end: 1rem;
+        border-block-end: 1px solid var(--border);
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 1.375rem;
+        color: var(--text-strong);
+      }
+
+      .brand p {
+        margin: 0.25rem 0 0;
+        font-size: 0.875rem;
+        color: var(--muted);
+      }
+
+      .user-bar {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+
+      .user-email {
+        font-size: 0.875rem;
+        color: var(--muted);
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 1.5rem;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.3);
+      }
+
+      .auth-card {
+        max-width: 440px;
+        margin: 3rem auto;
+      }
+
+      .auth-card h2 {
+        margin: 0 0 0.5rem;
+        font-size: 1.25rem;
+        color: var(--text-strong);
+      }
+
+      .auth-card p.subtitle {
+        margin: 0 0 1.25rem;
+        font-size: 0.875rem;
+        color: var(--muted);
+      }
+
+      .form-group {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.35rem;
+        margin-block-end: 1.15rem;
+      }
+
+      label {
+        font-size: 0.875rem;
+        font-weight: 500;
+        color: var(--text-strong);
+      }
+
+      input[type="text"],
+      input[type="email"],
+      input[type="password"],
+      input[type="search"],
+      input[type="number"] {
+        font: inherit;
+        font-size: max(1rem, 1em);
+        min-height: 44px;
+        padding: 0.55rem 0.75rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text-strong);
+      }
+
+      input:user-invalid {
+        border-color: var(--danger-text);
+      }
+
+      input:focus-visible,
+      button:focus-visible,
+      .table-wrapper:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .password-row {
+        display: flex;
+        gap: 0.5rem;
+        align-items: stretch;
+      }
+
+      .password-row input {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .hint {
+        font-size: 0.8125rem;
+        color: var(--muted);
+      }
+
+      button {
+        font: inherit;
+        font-size: 0.9375rem;
+        font-weight: 500;
+        min-height: 44px;
+        padding: 0.5rem 1rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface-alt);
+        color: var(--text-strong);
+        cursor: pointer;
+      }
+
+      button:hover:not(:disabled) {
+        border-color: var(--accent);
+      }
+
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      button.primary {
+        background: var(--accent-strong);
+        border-color: var(--accent-strong);
+        color: #ffffff;
+      }
+
+      button.primary:hover:not(:disabled) {
+        background: #0369a1;
+        border-color: #0369a1;
+      }
+
+      button.small {
+        min-height: 36px;
+        padding: 0.3rem 0.75rem;
+        font-size: 0.875rem;
+      }
+
+      .status-banner {
+        margin-block-end: 1rem;
+        padding: 0.75rem 1rem;
+        border-radius: 8px;
+        font-size: 0.875rem;
+        border: 1px solid transparent;
+      }
+
+      .status-banner:empty {
+        display: none;
+      }
+
+      .status-banner.info {
+        background: rgba(56, 189, 248, 0.12);
+        border-color: rgba(56, 189, 248, 0.35);
+        color: var(--accent);
+      }
+
+      .status-banner.success {
+        background: var(--success-bg);
+        border-color: rgba(74, 222, 128, 0.35);
+        color: var(--success-text);
+      }
+
+      .status-banner.error {
+        background: var(--danger-bg);
+        border-color: rgba(248, 113, 113, 0.35);
+        color: var(--danger-text);
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-block-end: 1rem;
+      }
+
+      search form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 0.65rem;
+      }
+
+      search .search-field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-width: min(320px, 100%);
+      }
+
+      .pagination {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      /* Responsive table (modern-web-guidance: responsive-table) */
+      .table-wrapper {
+        overflow: auto;
+        max-inline-size: 100%;
+        max-block-size: min(620px, 72vh);
+        container-type: inline-size;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.875rem;
+        --label-2: "Plan";
+        --label-3: "Raporty";
+        --label-4: "AI dzisiaj";
+        --label-5: "Tokeny AI";
+        --label-6: "Model AI";
+        --label-7: "Status";
+        --label-8: "Akcje";
+      }
+
+      caption {
+        text-align: start;
+        padding: 0.75rem 1rem;
+        font-weight: 600;
+        color: var(--text-strong);
+        background: var(--surface-alt);
+        border-block-end: 1px solid var(--border);
+      }
+
+      thead {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+      }
+
+      th,
+      td {
+        padding: 0.65rem 0.85rem;
+        text-align: start;
+        border-block-end: 1px solid var(--border);
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+
+      thead th {
+        background: var(--surface-alt);
+        color: var(--muted);
+        font-weight: 600;
+        font-size: 0.8125rem;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+      }
+
+      tbody th {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: var(--bg);
+        font-weight: 500;
+        color: var(--text-strong);
+      }
+
+      tbody tr:hover th,
+      tbody tr:hover td {
+        background: rgba(30, 41, 59, 0.65);
+      }
+
+      .user-cell-email {
+        display: block;
+        color: var(--text-strong);
+      }
+
+      .user-cell-uid {
+        display: block;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.75rem;
+        color: var(--muted);
+      }
+
+      .badge {
+        display: inline-block;
+        padding: 0.15rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+      }
+
+      .badge-pro {
+        background: var(--success-bg);
+        color: var(--success-text);
+      }
+
+      .badge-free {
+        background: rgba(148, 163, 184, 0.18);
+        color: var(--text);
+      }
+
+      .badge-disabled {
+        background: var(--danger-bg);
+        color: var(--danger-text);
+      }
+
+      .badge-active {
+        background: rgba(56, 189, 248, 0.14);
+        color: var(--accent);
+      }
+
+      @container (width < 600px) {
+        table,
+        thead,
+        tbody,
+        tr,
+        th,
+        td {
+          display: block;
+        }
+
+        thead {
+          display: none;
+        }
+
+        tr {
+          margin-block-end: 1rem;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          overflow: hidden;
+        }
+
+        tbody th {
+          position: sticky;
+          inset-block-start: 0;
+          z-index: 2;
+          background: var(--surface-alt);
+          border-block-end: 1px solid var(--border);
+        }
+
+        td {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 0.75rem;
+          white-space: normal;
+        }
+
+        td:nth-child(2)::before {
+          content: var(--label-2) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(3)::before {
+          content: var(--label-3) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(4)::before {
+          content: var(--label-4) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(5)::before {
+          content: var(--label-5) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(6)::before {
+          content: var(--label-6) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(7)::before {
+          content: var(--label-7) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+        td:nth-child(8)::before {
+          content: var(--label-8) ": ";
+          color: var(--muted);
+          font-weight: 600;
+        }
+      }
+
+      /* Native modal dialog (modern-web-guidance: dialog) */
+      dialog {
+        width: min(500px, calc(100vw - 2rem));
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 1.5rem;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+
+      dialog:modal {
+        overscroll-behavior: contain;
+      }
+
+      dialog::backdrop {
+        background: rgba(2, 6, 23, 0.72);
+        overflow: hidden;
+        overscroll-behavior: contain;
+      }
+
+      dialog h1 {
+        margin: 0 0 0.25rem;
+        font-size: 1.2rem;
+        color: var(--text-strong);
+      }
+
+      .dialog-subtitle {
+        margin: 0 0 1.15rem;
+        font-size: 0.8125rem;
+        color: var(--muted);
+        word-break: break-all;
+      }
+
+      fieldset.plan-fieldset {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.75rem 1rem;
+        margin: 0 0 1.15rem;
+      }
+
+      fieldset.plan-fieldset legend {
+        padding-inline: 0.35rem;
+        font-size: 0.875rem;
+        font-weight: 500;
+        color: var(--text-strong);
+      }
+
+      .radio-row {
+        display: flex;
+        gap: 1.5rem;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      .inline-control {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      .inline-control input[type="radio"],
+      .inline-control input[type="checkbox"] {
+        width: 1.125rem;
+        height: 1.125rem;
+        accent-color: var(--accent);
+      }
+
+      .dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.65rem;
+        margin-block-start: 1.25rem;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <h1>PhysPy Admin</h1>
+          <p>Panel zarządzania kontami, planami i limitami AI</p>
+        </div>
+        <div class="user-bar" id="user-bar" hidden>
+          <span class="user-email" id="current-user-email"></span>
+          <button type="button" id="signout-btn" class="small">Wyloguj się</button>
+        </div>
+      </header>
+
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
+
+      <section id="signin-section" class="card auth-card" hidden>
+        <h2>Logowanie administratora</h2>
+        <p class="subtitle">Zaloguj się kontem Firebase posiadającym uprawnienia <code>admin: true</code>.</p>
+        <form id="signin-form" aria-label="Logowanie administratora">
+          <div class="form-group">
+            <label for="email">Adres e-mail</label>
+            <input
+              type="email"
+              id="email"
+              name="email"
+              autocomplete="username"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="password">Hasło</label>
+            <div class="password-row">
+              <input
+                type="password"
+                id="password"
+                name="password"
+                autocomplete="current-password"
+                enterkeyhint="done"
+                required
+              />
+              <button
+                type="button"
+                id="toggle-password"
+                aria-pressed="false"
+                aria-label="Pokaż hasło"
+              >
+                Pokaż
+              </button>
+            </div>
+          </div>
+          <button type="submit" id="signin-submit" class="primary" style="width: 100%">
+            Zaloguj się
+          </button>
+        </form>
+        <div style="margin-block-start: 0.75rem;">
+          <button type="button" id="google-signin-btn" style="width: 100%">
+            Zaloguj przez Google
+          </button>
+        </div>
+      </section>
+
+      <section id="forbidden-section" class="card auth-card" hidden>
+        <h2>Brak uprawnień administratora (403)</h2>
+        <p class="subtitle">
+          To konto nie posiada flagi <code>admin: true</code> w Firebase Custom Claims.
+          Nadaj uprawnienia skryptem CLI:
+          <code>npm --prefix functions run set-admin -- &lt;email&gt;</code>, a następnie wyloguj się i zaloguj ponownie.
+        </p>
+        <p id="forbidden-debug" class="hint" style="margin-block-end: 1rem;"></p>
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+          <button type="button" id="refresh-claims-btn">Odśwież uprawnienia</button>
+          <button type="button" id="forbidden-signout-btn" class="primary">Wyloguj się</button>
+        </div>
+      </section>
+
+      <main id="admin-section" class="card" hidden>
+        <div class="toolbar">
+          <search>
+            <form id="search-form" role="search">
+              <div class="search-field">
+                <label for="search-input">Szukaj po e-mail lub UID</label>
+                <input
+                  type="search"
+                  id="search-input"
+                  name="q"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="search"
+                  placeholder="np. jan@uczelnia.pl lub uid..."
+                />
+              </div>
+              <button type="submit" class="primary">Szukaj</button>
+              <button type="button" id="reset-search-btn">Wyczyść</button>
+              <button type="button" id="refresh-btn">Odśwież</button>
+            </form>
+          </search>
+
+          <div class="pagination">
+            <button type="button" id="prev-page-btn" disabled>Poprzednia</button>
+            <span id="page-indicator" class="hint">Strona 1</span>
+            <button type="button" id="next-page-btn" disabled>Następna</button>
+          </div>
+        </div>
+
+        <div
+          tabindex="0"
+          role="region"
+          aria-labelledby="users-table-caption"
+          class="table-wrapper"
+        >
+          <table>
+            <caption id="users-table-caption">Konta użytkowników PhysPy Cloud</caption>
+            <thead>
+              <tr>
+                <th scope="col">Użytkownik</th>
+                <th scope="col">Plan</th>
+                <th scope="col">Raporty</th>
+                <th scope="col">AI dzisiaj</th>
+                <th scope="col">Tokeny AI</th>
+                <th scope="col">Model AI</th>
+                <th scope="col">Status</th>
+                <th scope="col">Akcje</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="edit-user-dialog" aria-labelledby="edit-dialog-title">
+      <h1 id="edit-dialog-title">Edycja konta użytkownika</h1>
+      <p id="edit-dialog-subtitle" class="dialog-subtitle"></p>
+      <form id="edit-user-form">
+        <fieldset class="plan-fieldset">
+          <legend>Plan</legend>
+          <div class="radio-row">
+            <div class="inline-control">
+              <input type="radio" id="edit-plan-free" name="plan" value="free" autofocus />
+              <label for="edit-plan-free">free</label>
+            </div>
+            <div class="inline-control">
+              <input type="radio" id="edit-plan-pro" name="plan" value="pro" />
+              <label for="edit-plan-pro">pro</label>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="form-group">
+          <label for="edit-max-reports">Limit raportów (<code>maxReports</code>)</label>
+          <input
+            type="number"
+            id="edit-max-reports"
+            name="maxReports"
+            min="0"
+            max="100000"
+            step="1"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="edit-ai-daily-limit">Dzienny limit AI (<code>aiDailyLimit</code>)</label>
+          <input
+            type="number"
+            id="edit-ai-daily-limit"
+            name="aiDailyLimit"
+            min="0"
+            max="1000000"
+            step="1"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="edit-ai-model">Nadpisanie modelu AI (<code>aiModel</code>)</label>
+          <input
+            type="text"
+            id="edit-ai-model"
+            name="aiModel"
+            maxlength="120"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="edit-ai-model-hint"
+            placeholder="np. gemini-2.5-pro"
+          />
+          <span id="edit-ai-model-hint" class="hint">
+            Pozostaw puste, aby użyć domyślnego modelu z Remote Config.
+          </span>
+        </div>
+
+        <div class="form-group">
+          <div class="inline-control">
+            <input type="checkbox" id="edit-disabled" name="disabled" />
+            <label for="edit-disabled">Zablokuj konto (blokuje wywołania AI i publikację raportów)</label>
+          </div>
+        </div>
+
+        <div class="dialog-actions">
+          <button type="button" id="edit-cancel-btn">Anuluj</button>
+          <button type="submit" id="edit-save-btn" class="primary">Zapisz zmiany</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+      import {
+        getAuth,
+        GoogleAuthProvider,
+        onAuthStateChanged,
+        signInWithEmailAndPassword,
+        signInWithPopup,
+        signOut,
+      } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+
+      const statusBanner = document.getElementById("status-banner");
+      const userBar = document.getElementById("user-bar");
+      const currentUserEmail = document.getElementById("current-user-email");
+      const signoutBtn = document.getElementById("signout-btn");
+      const forbiddenSignoutBtn = document.getElementById("forbidden-signout-btn");
+      const refreshClaimsBtn = document.getElementById("refresh-claims-btn");
+      const forbiddenDebug = document.getElementById("forbidden-debug");
+      const googleSigninBtn = document.getElementById("google-signin-btn");
+
+      const signinSection = document.getElementById("signin-section");
+      const forbiddenSection = document.getElementById("forbidden-section");
+      const adminSection = document.getElementById("admin-section");
+
+      const signinForm = document.getElementById("signin-form");
+      const signinSubmitBtn = document.getElementById("signin-submit");
+      const emailInput = document.getElementById("email");
+      const passwordInput = document.getElementById("password");
+      const togglePasswordBtn = document.getElementById("toggle-password");
+
+      const searchForm = document.getElementById("search-form");
+      const searchInput = document.getElementById("search-input");
+      const resetSearchBtn = document.getElementById("reset-search-btn");
+      const refreshBtn = document.getElementById("refresh-btn");
+      const prevPageBtn = document.getElementById("prev-page-btn");
+      const nextPageBtn = document.getElementById("next-page-btn");
+      const pageIndicator = document.getElementById("page-indicator");
+      const usersTbody = document.getElementById("users-tbody");
+
+      const editDialog = document.getElementById("edit-user-dialog");
+      const editDialogSubtitle = document.getElementById("edit-dialog-subtitle");
+      const editForm = document.getElementById("edit-user-form");
+      const editPlanFree = document.getElementById("edit-plan-free");
+      const editPlanPro = document.getElementById("edit-plan-pro");
+      const editMaxReports = document.getElementById("edit-max-reports");
+      const editAiDailyLimit = document.getElementById("edit-ai-daily-limit");
+      const editAiModel = document.getElementById("edit-ai-model");
+      const editDisabled = document.getElementById("edit-disabled");
+      const editCancelBtn = document.getElementById("edit-cancel-btn");
+      const editSaveBtn = document.getElementById("edit-save-btn");
+
+      function setStatus(message, type = "info") {
+        statusBanner.textContent = message;
+        statusBanner.className = message ? `status-banner ${type}` : "status-banner";
+      }
+
+      togglePasswordBtn.addEventListener("click", () => {
+        const isVisible = passwordInput.type === "text";
+        passwordInput.type = isVisible ? "password" : "text";
+        togglePasswordBtn.setAttribute("aria-pressed", String(!isVisible));
+        togglePasswordBtn.textContent = isVisible ? "Pokaż" : "Ukryj";
+      });
+
+      async function loadFirebaseConfig() {
+        const res = await fetch("/__/firebase/init.json");
+        if (!res.ok) {
+          throw new Error(
+            "Nie udało się wczytać /__/firebase/init.json. Uruchom stronę przez Firebase Hosting lub emulator.",
+          );
+        }
+        return res.json();
+      }
+
+      function resolveFunctionsBaseUrl(projectId) {
+        const params = new URLSearchParams(window.location.search);
+        const override = params.get("functionsUrl");
+        if (override) return override.replace(/\/+$/, "");
+        if (
+          window.location.hostname === "localhost" ||
+          window.location.hostname === "127.0.0.1"
+        ) {
+          return `http://127.0.0.1:5001/${projectId}/us-central1`;
+        }
+        return `https://us-central1-${projectId}.cloudfunctions.net`;
+      }
+
+      let auth = null;
+      let functionsBaseUrl = "";
+      let activeSearch = "";
+      let cursorStack = [""];
+      let nextCursor = null;
+      let currentUsers = [];
+      let editingUser = null;
+
+      function showView(view) {
+        signinSection.hidden = view !== "signin";
+        forbiddenSection.hidden = view !== "forbidden";
+        adminSection.hidden = view !== "admin";
+        userBar.hidden = view === "signin";
+      }
+
+      async function getAuthHeaders() {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Brak zalogowanego użytkownika.");
+        const token = await user.getIdToken();
+        return {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        };
+      }
+
+      async function fetchUsersPage() {
+        const cursor = cursorStack[cursorStack.length - 1] ?? "";
+        const params = new URLSearchParams({ limit: "25" });
+        if (activeSearch) params.set("search", activeSearch);
+        if (cursor) params.set("cursor", cursor);
+
+        setStatus("Ładowanie listy użytkowników...", "info");
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch(`${functionsBaseUrl}/adminListUsers?${params.toString()}`, {
+            headers,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (res.status === 403) {
+              showView("forbidden");
+              setStatus("Brak uprawnień administratora (403 Forbidden).", "error");
+              return;
+            }
+            throw new Error(data.message || data.error || `HTTP ${res.status}`);
+          }
+
+          currentUsers = Array.isArray(data.users) ? data.users : [];
+          nextCursor = typeof data.nextCursor === "string" ? data.nextCursor : null;
+          renderUsersTable(currentUsers);
+          updatePaginationUi(data.total);
+          setStatus("");
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+        }
+      }
+
+      function updatePaginationUi(total) {
+        const pageNum = cursorStack.length;
+        prevPageBtn.disabled = pageNum <= 1;
+        nextPageBtn.disabled = !nextCursor;
+        pageIndicator.textContent =
+          typeof total === "number"
+            ? `Strona ${pageNum} (znaleziono: ${total})`
+            : `Strona ${pageNum}`;
+      }
+
+      function renderUsersTable(users) {
+        usersTbody.replaceChildren();
+        if (users.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 8;
+          td.textContent = "Brak użytkowników spełniających kryteria.";
+          tr.appendChild(td);
+          usersTbody.appendChild(tr);
+          return;
+        }
+
+        for (const u of users) {
+          const tr = document.createElement("tr");
+
+          const th = document.createElement("th");
+          th.scope = "row";
+          const emailSpan = document.createElement("span");
+          emailSpan.className = "user-cell-email";
+          emailSpan.textContent = u.email || "(brak e-mail)";
+          const uidSpan = document.createElement("span");
+          uidSpan.className = "user-cell-uid";
+          uidSpan.textContent = u.uid;
+          th.append(emailSpan, uidSpan);
+
+          const tdPlan = document.createElement("td");
+          const planBadge = document.createElement("span");
+          planBadge.className = `badge ${u.plan === "pro" ? "badge-pro" : "badge-free"}`;
+          planBadge.textContent = u.plan;
+          tdPlan.appendChild(planBadge);
+
+          const tdReports = document.createElement("td");
+          tdReports.textContent = `${u.reportsCount} / ${u.maxReports}`;
+
+          const tdAi = document.createElement("td");
+          tdAi.textContent = `${u.aiRequestsToday} / ${u.aiDailyLimit}`;
+
+          const tdTokens = document.createElement("td");
+          tdTokens.textContent = Number(u.aiTokensTotal || 0).toLocaleString("pl-PL");
+
+          const tdModel = document.createElement("td");
+          tdModel.textContent = u.aiModel || "domyślny";
+
+          const tdStatus = document.createElement("td");
+          const statusBadge = document.createElement("span");
+          statusBadge.className = `badge ${u.disabled ? "badge-disabled" : "badge-active"}`;
+          statusBadge.textContent = u.disabled ? "Zablokowane" : "Aktywne";
+          tdStatus.appendChild(statusBadge);
+
+          const tdActions = document.createElement("td");
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "small";
+          editBtn.textContent = "Edytuj";
+          editBtn.addEventListener("click", () => openEditDialog(u));
+          tdActions.appendChild(editBtn);
+
+          tr.append(th, tdPlan, tdReports, tdAi, tdTokens, tdModel, tdStatus, tdActions);
+          usersTbody.appendChild(tr);
+        }
+      }
+
+      function openEditDialog(user) {
+        editingUser = user;
+        editDialogSubtitle.textContent = `${user.email || "(brak e-mail)"} • ${user.uid}`;
+        editPlanFree.checked = user.plan !== "pro";
+        editPlanPro.checked = user.plan === "pro";
+        editMaxReports.value = String(user.maxReports);
+        editAiDailyLimit.value = String(user.aiDailyLimit);
+        editAiModel.value = user.aiModel || "";
+        editDisabled.checked = Boolean(user.disabled);
+        editSaveBtn.disabled = false;
+        editDialog.showModal();
+      }
+
+      editDialog.addEventListener("close", () => {
+        editDialog.returnValue = "";
+        editingUser = null;
+      });
+
+      editCancelBtn.addEventListener("click", () => {
+        editDialog.close("cancel");
+      });
+
+      editForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!editingUser) return;
+
+        const plan = editPlanPro.checked ? "pro" : "free";
+        const maxReports = Number.parseInt(editMaxReports.value, 10);
+        const aiDailyLimit = Number.parseInt(editAiDailyLimit.value, 10);
+        const aiModelRaw = editAiModel.value.trim();
+        const disabled = editDisabled.checked;
+
+        editSaveBtn.disabled = true;
+        setStatus("Zapisywanie zmian konta...", "info");
+
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch(`${functionsBaseUrl}/adminUpdateUser`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              uid: editingUser.uid,
+              plan,
+              maxReports,
+              aiDailyLimit,
+              aiModel: aiModelRaw || null,
+              disabled,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.message || data.error || `HTTP ${res.status}`);
+          }
+
+          const updatedUser = data.user;
+          if (updatedUser) {
+            currentUsers = currentUsers.map((u) =>
+              u.uid === updatedUser.uid ? updatedUser : u,
+            );
+            renderUsersTable(currentUsers);
+          }
+
+          editDialog.close("save");
+          setStatus(`Zaktualizowano konto ${updatedUser?.email || updatedUser?.uid || ""}.`, "success");
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+          editSaveBtn.disabled = false;
+        }
+      });
+
+      signinForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        signinSubmitBtn.disabled = true;
+        setStatus("Logowanie...", "info");
+        try {
+          await signInWithEmailAndPassword(auth, emailInput.value.trim(), passwordInput.value);
+          passwordInput.value = "";
+          setStatus("");
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          signinSubmitBtn.disabled = false;
+        }
+      });
+
+      async function handleSignOut() {
+        if (!auth) return;
+        await signOut(auth);
+        currentUsers = [];
+        cursorStack = [""];
+        nextCursor = null;
+        setStatus("Wylogowano.", "info");
+      }
+
+      signoutBtn.addEventListener("click", handleSignOut);
+      forbiddenSignoutBtn.addEventListener("click", handleSignOut);
+
+      googleSigninBtn.addEventListener("click", async () => {
+        if (!auth) return;
+        googleSigninBtn.disabled = true;
+        setStatus("Logowanie przez Google...", "info");
+        try {
+          await signInWithPopup(auth, new GoogleAuthProvider());
+          setStatus("");
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          googleSigninBtn.disabled = false;
+        }
+      });
+
+      refreshClaimsBtn.addEventListener("click", async () => {
+        const user = auth?.currentUser;
+        if (!user) return;
+        refreshClaimsBtn.disabled = true;
+        setStatus("Odświeżanie tokenu...", "info");
+        try {
+          await user.getIdToken(true);
+          const tokenResult = await user.getIdTokenResult(true);
+          if (tokenResult.claims.admin === true) {
+            setStatus("");
+            showView("admin");
+            cursorStack = [""];
+            await fetchUsersPage();
+          } else {
+            forbiddenDebug.textContent = `UID: ${user.uid} | admin claim: ${String(tokenResult.claims.admin)}`;
+            setStatus("Token nadal nie zawiera admin: true. Wyloguj się i zaloguj ponownie.", "error");
+          }
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          refreshClaimsBtn.disabled = false;
+        }
+      });
+
+      searchForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        activeSearch = searchInput.value.trim();
+        cursorStack = [""];
+        fetchUsersPage();
+      });
+
+      resetSearchBtn.addEventListener("click", () => {
+        searchInput.value = "";
+        activeSearch = "";
+        cursorStack = [""];
+        fetchUsersPage();
+      });
+
+      refreshBtn.addEventListener("click", () => {
+        fetchUsersPage();
+      });
+
+      prevPageBtn.addEventListener("click", () => {
+        if (cursorStack.length <= 1) return;
+        cursorStack.pop();
+        fetchUsersPage();
+      });
+
+      nextPageBtn.addEventListener("click", () => {
+        if (!nextCursor) return;
+        cursorStack.push(nextCursor);
+        fetchUsersPage();
+      });
+
+      async function bootstrap() {
+        try {
+          const config = await loadFirebaseConfig();
+          const app = initializeApp(config);
+          auth = getAuth(app);
+          functionsBaseUrl = resolveFunctionsBaseUrl(config.projectId);
+
+          onAuthStateChanged(auth, async (user) => {
+            if (!user) {
+              currentUserEmail.textContent = "";
+              showView("signin");
+              return;
+            }
+            currentUserEmail.textContent = user.email || user.uid;
+            await user.getIdToken(true);
+            const tokenResult = await user.getIdTokenResult(true);
+            if (tokenResult.claims.admin !== true) {
+              forbiddenDebug.textContent = `UID: ${user.uid} | admin claim: ${String(tokenResult.claims.admin)}`;
+              showView("forbidden");
+              return;
+            }
+            forbiddenDebug.textContent = "";
+            showView("admin");
+            cursorStack = [""];
+            await fetchUsersPage();
+          });
+        } catch (err) {
+          showView("signin");
+          setStatus(err instanceof Error ? err.message : String(err), "error");
+        }
+      }
+
+      bootstrap();
+    </script>
+  </body>
+</html>
