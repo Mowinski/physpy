@@ -1,0 +1,247 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type (or 'custom' to use the version field)"
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      version:
+        description: "Custom version without 'v' prefix (e.g. 0.2.0) — used when bump is 'custom'"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Optional description of new features (prepended to auto-generated changelog)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: false
+      skip_tests:
+        description: "Skip running test suite on develop before releasing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: Run Tests on develop
+    if: ${{ !inputs.skip_tests }}
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: develop
+
+  prepare-release:
+    name: Merge develop to main, Tag & Create Draft Release
+    needs: [tests]
+    if: ${{ always() && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag_name: ${{ steps.bump.outputs.tag_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git user
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch develop and tags
+        run: git fetch origin develop --tags
+
+      - name: Merge develop into main
+        run: |
+          git checkout main
+          git merge --no-ff origin/develop -m "chore(release): merge develop into main"
+
+      - name: Bump version & create tag
+        id: bump
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.version }}
+        run: |
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
+          echo "Current version: $CURRENT_VERSION"
+
+          if [ "$BUMP_TYPE" = "custom" ]; then
+            NEW_VERSION="${CUSTOM_VERSION#v}"
+            if [ -z "$NEW_VERSION" ]; then
+              echo "::error::Custom version must be provided when bump is 'custom'"
+              exit 1
+            fi
+          else
+            IFS='.' read -r MAJOR MINOR PATCH <<< "${CURRENT_VERSION%%-*}"
+            case "$BUMP_TYPE" in
+              major) NEW_VERSION="$((MAJOR + 1)).0.0" ;;
+              minor) NEW_VERSION="${MAJOR}.$((MINOR + 1)).0" ;;
+              patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
+              *)
+                echo "::error::Unknown bump type: $BUMP_TYPE"
+                exit 1
+                ;;
+            esac
+          fi
+
+          if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo "::error::Invalid semver version: $NEW_VERSION"
+            exit 1
+          fi
+
+          TAG_NAME="v${NEW_VERSION}"
+          if git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG_NAME already exists"
+            exit 1
+          fi
+
+          echo "New version: $NEW_VERSION (tag: $TAG_NAME)"
+
+          # Update package.json & package-lock.json
+          npm version "$NEW_VERSION" --no-git-tag-version
+
+          # Update src-tauri/tauri.conf.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock
+          NEW_VERSION="$NEW_VERSION" node -e '
+            const fs = require("fs");
+            const v = process.env.NEW_VERSION;
+
+            const tauriPath = "src-tauri/tauri.conf.json";
+            const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf8"));
+            tauriConf.version = v;
+            fs.writeFileSync(tauriPath, JSON.stringify(tauriConf, null, 2) + "\n");
+
+            const cargoPath = "src-tauri/Cargo.toml";
+            const cargoToml = fs.readFileSync(cargoPath, "utf8");
+            fs.writeFileSync(
+              cargoPath,
+              cargoToml.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${v}$2`)
+            );
+
+            const lockPath = "src-tauri/Cargo.lock";
+            if (fs.existsSync(lockPath)) {
+              const cargoLock = fs.readFileSync(lockPath, "utf8");
+              fs.writeFileSync(
+                lockPath,
+                cargoLock.replace(
+                  /(name = "physpy-editor"\r?\nversion = ")[^"]+(")/,
+                  `$1${v}$2`
+                )
+              );
+            }
+          '
+
+          git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git commit -m "chore(release): $TAG_NAME"
+          git tag -a "$TAG_NAME" -m "Release $TAG_NAME"
+
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Push main and tag
+        run: |
+          TAG_NAME="${{ steps.bump.outputs.tag_name }}"
+          git push origin main
+          git push origin "$TAG_NAME"
+
+      - name: Sync version bump back to develop
+        run: |
+          TAG_NAME="${{ steps.bump.outputs.tag_name }}"
+          git checkout -B develop origin/develop
+          git merge --ff-only main || git merge --no-ff main -m "chore(release): sync $TAG_NAME back to develop"
+          git push origin develop || echo "::warning::Could not push version sync back to develop"
+          git checkout "$TAG_NAME"
+
+      - name: Generate release notes & create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          TAG_NAME="${{ steps.bump.outputs.tag_name }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG_NAME}^" 2>/dev/null || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            GENERATED=$(gh api "repos/${{ github.repository }}/releases/generate-notes" \
+              -f tag_name="$TAG_NAME" \
+              -f target_commitish="main" \
+              -f previous_tag_name="$PREV_TAG" \
+              --jq '.body')
+          else
+            GENERATED=$(gh api "repos/${{ github.repository }}/releases/generate-notes" \
+              -f tag_name="$TAG_NAME" \
+              -f target_commitish="main" \
+              --jq '.body')
+          fi
+
+          {
+            if [ -n "$CUSTOM_NOTES" ]; then
+              echo "## ✨ New Features"
+              echo ""
+              echo "$CUSTOM_NOTES"
+              echo ""
+            fi
+
+            echo "$GENERATED"
+
+            if [ -n "$PREV_TAG" ]; then
+              FEAT_COMMITS=$(git log "${PREV_TAG}..${TAG_NAME}" --no-merges --grep="^feat" --pretty=format:"- %s (%h)" || true)
+              FIX_COMMITS=$(git log "${PREV_TAG}..${TAG_NAME}" --no-merges --grep="^fix" --pretty=format:"- %s (%h)" || true)
+              if [ -n "$FEAT_COMMITS" ] || [ -n "$FIX_COMMITS" ]; then
+                echo ""
+                echo "### Commit Summary"
+                if [ -n "$FEAT_COMMITS" ]; then
+                  echo ""
+                  echo "**Features**"
+                  echo "$FEAT_COMMITS"
+                fi
+                if [ -n "$FIX_COMMITS" ]; then
+                  echo ""
+                  echo "**Fixes**"
+                  echo "$FIX_COMMITS"
+                fi
+              fi
+            fi
+          } > release_notes.md
+
+          gh release create "$TAG_NAME" \
+            --draft \
+            --title "PhysPy $TAG_NAME" \
+            --notes-file release_notes.md \
+            ${{ inputs.prerelease && '--prerelease' || '' }}
+
+  build:
+    name: Build Desktop Installers
+    needs: [prepare-release]
+    uses: ./.github/workflows/build.yml
+    with:
+      tag_name: ${{ needs.prepare-release.outputs.tag_name }}
+      release_draft: true
+      prerelease: ${{ inputs.prerelease }}
+    secrets: inherit
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit "${{ needs.prepare-release.outputs.tag_name }}" --draft=false --repo "${{ github.repository }}"

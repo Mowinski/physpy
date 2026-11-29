@@ -110,7 +110,12 @@ Write clean mathematical and physical expressions in plain ASCII (`\rho_0`, `x^2
 │   │   └── cli.py              # CLI: `physpy run`, `physpy transpile`, `physpy worker`
 │   └── tests/                  # Pytest unit test suite
 ├── examples/demo.ppy           # Example physics notebook
-└── .github/workflows/build.yml # CI/CD workflow building macOS, Windows, and Linux bundles on push to main
+└── .github/
+    ├── release.yml             # GitHub Release notes categories
+    └── workflows/
+        ├── test.yml            # CI tests (Python, Frontend/E2E, Rust) on all branches & PRs
+        ├── build.yml           # Multi-platform Tauri desktop builds for releases/tags
+        └── release.yml         # Manual release workflow (develop → main + tag + GitHub Release)
 ```
 
 ---
@@ -150,3 +155,24 @@ cd transpiler && uv run physpy transpile ../examples/demo.ppy
 # Run the test suite
 cd transpiler && uv run pytest
 ```
+
+---
+
+## Development & Release Workflow (CI/CD)
+
+1. **Feature development (`feat/*` → `develop`)**
+   - Create feature branches from `develop` and open Pull Requests back into `develop`.
+   - Every push and PR triggers [`.github/workflows/test.yml`](.github/workflows/test.yml) (Python `pytest`, TypeScript/Vitest/Playwright E2E, and Rust `cargo test`).
+   - No desktop release builds are produced on feature branches or `develop`.
+
+2. **Creating a Release (`develop` → `main` + tag)**
+   - Trigger **Actions → Release → Run workflow** ([`.github/workflows/release.yml`](.github/workflows/release.yml)) with:
+     - `bump`: `patch`, `minor`, `major`, or `custom` (with `version`, e.g. `0.2.0`)
+     - `release_notes`: optional summary of new features (prepended to the auto-generated changelog)
+     - `prerelease` / `skip_tests`: optional flags
+   - The workflow automatically:
+     1. Runs the full test suite on `develop`.
+     2. Merges `develop` into `main` (`--no-ff`), bumps the version in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src-tauri/Cargo.lock`, commits, and creates an annotated tag `vX.Y.Z`.
+     3. Pushes `main` and `vX.Y.Z`, and syncs the version bump back to `develop`.
+     4. Generates release notes (configured in [`.github/release.yml`](.github/release.yml)) and creates a draft GitHub Release.
+     5. Runs [`.github/workflows/build.yml`](.github/workflows/build.yml) to build macOS (ARM64 & x64), Linux (x64), and Windows (x64) Tauri installers, attaches them to the release, and publishes it.
