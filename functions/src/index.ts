@@ -798,6 +798,20 @@ export const cloudAiChat = onRequest(
     const extraPrompt = typeof body.extraSystemPrompt === "string" ? body.extraSystemPrompt.trim() : "";
     const exportsMap =
       body.exports && typeof body.exports === "object" ? (body.exports as Record<string, unknown>) : {};
+    const rawContextFiles = Array.isArray(body.contextFiles) ? body.contextFiles : [];
+    const contextFiles = rawContextFiles
+      .filter(
+        (f): f is { path: string; content: string } =>
+          Boolean(
+            f &&
+              typeof f === "object" &&
+              typeof (f as { path?: unknown }).path === "string" &&
+              typeof (f as { content?: unknown }).content === "string",
+          ),
+      )
+      .slice(0, 20)
+      .map((f) => ({ path: f.path.trim(), content: f.content.slice(0, 20000) }))
+      .filter((f) => f.path.length > 0);
 
     const messages = rawMessages
       .filter(
@@ -811,8 +825,9 @@ export const cloudAiChat = onRequest(
       return;
     }
 
+    const contextFilesChars = contextFiles.reduce((sum, f) => sum + f.path.length + f.content.length, 0);
     const totalLen =
-      notebookSource.length + messages.reduce((sum, m) => sum + m.content.length, 0);
+      notebookSource.length + contextFilesChars + messages.reduce((sum, m) => sum + m.content.length, 0);
     if (totalLen > MAX_AI_INPUT_CHARS) {
       res.status(413).json({
         error: "INPUT_TOO_LARGE",
@@ -833,11 +848,26 @@ export const cloudAiChat = onRequest(
       .map(([k, v]) => `${k} = ${String(v)}`)
       .join("\n");
 
+    const contextFilesText = contextFiles
+      .map((f) => `### Attached file: \`${f.path}\`\n\`\`\`\n${f.content}\n\`\`\``)
+      .join("\n\n");
+    const editInstructions =
+      contextFiles.length > 0
+        ? [
+            "### Editing attached files",
+            "When the user asks you to modify, update, or refactor one of the attached files, output a fenced code block with the `physpy-edit` language tag and `path=\"<exact attached path>\"`, containing the COMPLETE updated file content so the user can apply it with one click:",
+            "```physpy-edit path=\"example.py\"\n# complete updated file content\n```",
+            "Only emit `physpy-edit` blocks for files listed under `Attached file:` above.",
+          ].join("\n")
+        : "";
+
     const systemInstruction = [
       PHYSPY_SYSTEM_PROMPT,
       extraPrompt ? `User instructions: ${extraPrompt}` : "",
       exportsText ? `Exported constants/variables:\n${exportsText}` : "",
       notebookSource ? `Current notebook source:\n\`\`\`python\n${notebookSource.slice(0, 25000)}\n\`\`\`` : "",
+      contextFilesText,
+      editInstructions,
     ]
       .filter(Boolean)
       .join("\n\n");

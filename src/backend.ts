@@ -155,6 +155,7 @@ export interface AiAssistResult {
 export interface AiChatMessage {
   role: "user" | "assistant";
   content: string;
+  attachedFiles?: string[];
   input_tokens?: number | null;
   output_tokens?: number | null;
   model?: string;
@@ -351,10 +352,17 @@ export const aiAssist = (params: {
   workspaceDir: string | null;
 }) => invoke<AiAssistResult>("ai_assist", params);
 
+export interface AiChatContextFile {
+  path: string;
+  content: string;
+  editable?: boolean;
+}
+
 export const aiChat = (params: {
   messages: { role: string; content: string }[];
   notebookSource: string;
   exports: Record<string, string>;
+  contextFiles?: AiChatContextFile[];
   workspaceDir: string | null;
 }) => invoke<AiChatResult>("ai_chat", params);
 
@@ -438,6 +446,39 @@ export async function pickFolder(defaultDir: string | null = null): Promise<stri
   }
   const dir = await open({ multiple: false, directory: true, defaultPath: defaultDir ?? undefined });
   return typeof dir === "string" ? dir : null;
+}
+
+export async function pickContextFiles(): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: false,
+    filters: [
+      {
+        name: "Text, Code, LaTeX & Data Files",
+        extensions: [
+          "ppy",
+          "py",
+          "ipynb",
+          "tex",
+          "bib",
+          "sty",
+          "cls",
+          "csv",
+          "tsv",
+          "md",
+          "txt",
+          "json",
+          "toml",
+          "yaml",
+          "yml",
+        ],
+      },
+    ],
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  if (typeof picked === "string") return [picked];
+  return [];
 }
 
 export async function openFile(): Promise<{ path: string; contents: string } | null> {

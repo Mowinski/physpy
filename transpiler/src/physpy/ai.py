@@ -279,6 +279,30 @@ def call_gemini_chat(payload: dict[str, Any]) -> dict[str, Any]:
         lines = [f"- {k}: {v}" for k, v in list(exports.items())[:50]]
         sys_parts.append("### Active exported variables in current session\n" + "\n".join(lines))
 
+    raw_context_files = payload.get("context_files")
+    if isinstance(raw_context_files, list) and raw_context_files:
+        file_blocks: list[str] = []
+        for item in raw_context_files[:20]:
+            if not isinstance(item, dict):
+                continue
+            fpath = str(item.get("path") or "").strip()
+            fcontent = str(item.get("content") or "")
+            if not fpath:
+                continue
+            file_blocks.append(f"### Attached file: `{fpath}`\n```\n{fcontent[:20000]}\n```")
+        if file_blocks:
+            sys_parts.append("\n\n".join(file_blocks))
+            sys_parts.append(
+                "### Editing attached files\n"
+                "When the user asks you to modify, update, or refactor one of the attached files, "
+                "output a fenced code block with the `physpy-edit` language tag and `path=\"<exact attached path>\"`, "
+                "containing the COMPLETE updated file content so the user can apply it with one click:\n"
+                "```physpy-edit path=\"example.py\"\n"
+                "# complete updated file content\n"
+                "```\n"
+                "Only emit `physpy-edit` blocks for files listed under `Attached file:` above."
+            )
+
     system_text = "\n\n".join(sys_parts)
 
     contents: list[dict[str, Any]] = []

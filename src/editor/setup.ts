@@ -16,8 +16,15 @@ import {
   type VariableHoverInfo,
 } from "./codeIntelligence";
 import { debugLineField, setDebugLine } from "./debuggerExtension";
+import { clearFindHighlights, findHighlightField, setFindHighlights } from "./findHighlight";
 
-export { setDebugLine, type CodeIntelligenceProvider, type VariableHoverInfo };
+export {
+  clearFindHighlights,
+  setDebugLine,
+  setFindHighlights,
+  type CodeIntelligenceProvider,
+  type VariableHoverInfo,
+};
 
 const indentConfigCompartment = new Compartment();
 const codeModeCompartment = new Compartment();
@@ -86,6 +93,7 @@ export function createEditor({
     ...(pythonAssist ? createPythonAssistExtension(pythonAssist) : []),
     ...createCodeIntelligenceExtension(codeIntelligence),
     debugLineField,
+    findHighlightField,
     oneDark,
     EditorView.domEventHandlers({
       blur: () => {
@@ -111,6 +119,7 @@ export function createPlainTextEditor({ parent, doc, onChange, onBlur, keys = []
     }),
     keymap.of([indentWithTab]),
     indentConfigCompartment.of(buildIndentExtensions(defaultUseTabs, defaultTabSize)),
+    findHighlightField,
     oneDark,
     EditorView.domEventHandlers({
       blur: () => {

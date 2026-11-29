@@ -235,6 +235,14 @@ pub struct AiChatMessageDto {
     pub content: String,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct AiChatContextFileDto {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub editable: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AiChatResult {
     pub reply: String,
@@ -929,6 +937,7 @@ async fn ai_chat(
     messages: Vec<AiChatMessageDto>,
     notebook_source: String,
     exports: HashMap<String, String>,
+    context_files: Option<Vec<AiChatContextFileDto>>,
     workspace_dir: Option<String>,
 ) -> Result<AiChatResult, String> {
     blocking(move || {
@@ -942,6 +951,7 @@ async fn ai_chat(
             "messages": messages,
             "notebook_source": notebook_source,
             "exports": exports,
+            "context_files": context_files.unwrap_or_default(),
         });
         let out = physpy(&["ai".into()], &payload.to_string(), None)?;
         let raw = out.stdout.trim();

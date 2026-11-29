@@ -3,6 +3,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { StreamLanguage, indentUnit } from "@codemirror/language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
+import { findHighlightField } from "./editor/findHighlight";
 import { EditorView, keymap } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import * as pdfjsLib from "pdfjs-dist";
@@ -615,6 +616,7 @@ export class LatexEditorController {
       this.wrapCompartment.of(this.wordWrapEnabled ? [EditorView.lineWrapping] : []),
       latexStreamLanguage,
       EditorState.languageData.of(() => [{ autocomplete: latexCompletionSource }]),
+      findHighlightField,
       oneDark,
       EditorView.domEventHandlers({
         blur: () => {
@@ -635,6 +637,10 @@ export class LatexEditorController {
     });
 
     this.bindEvents();
+  }
+
+  getEditorView(): EditorView {
+    return this.editorView;
   }
 
   private bindEvents(): void {

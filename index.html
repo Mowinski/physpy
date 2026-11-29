@@ -55,7 +55,7 @@
           </div>
           <div id="global-find-bar" class="global-find-bar" hidden>
             <div class="global-find-row">
-              <input id="global-find-input" type="text" placeholder="Find across all cells…" autocomplete="off" spellcheck="false" />
+              <input id="global-find-input" type="text" placeholder="Find..." autocomplete="off" spellcheck="false" />
               <button id="btn-find-case" type="button" class="find-toggle-btn" title="Match Case">Aa</button>
               <span id="global-find-status" class="global-find-status">0 / 0</span>
               <button id="btn-find-prev" type="button" title="Previous match (Shift+Enter)">↑</button>
@@ -523,12 +523,24 @@
           <div id="ai-chat-sessions-bar" class="ai-chat-sessions-bar" role="tablist" aria-label="AI Chat Sessions"></div>
           <div id="ai-chat-messages" class="ai-chat-messages"></div>
           <div class="ai-chat-composer">
+            <div id="ai-chat-attachments" class="ai-chat-attachments" hidden></div>
             <div class="ai-chat-composer-opts">
               <label class="ai-chat-ctx-toggle" title="Include current notebook cells and exported variables in the conversation context">
                 <input id="ai-chat-include-ctx" type="checkbox" checked />
-                <span>Include notebook context</span>
+                <span>Notebook context</span>
               </label>
+              <button id="btn-ai-chat-attach" type="button" class="ai-chat-attach-btn" title="Select files from open tabs or workspace to include in AI context (and allow AI edits)">
+                📎 Files
+              </button>
               <span id="ai-chat-token-est" class="ai-chat-token-est">~0 tok</span>
+            </div>
+            <div id="ai-chat-file-picker" class="ai-chat-file-picker" hidden>
+              <div class="ai-chat-file-picker-head">
+                <input id="ai-chat-file-filter" type="text" class="ai-chat-file-filter" placeholder="Filter open tabs &amp; workspace files…" />
+                <button id="btn-ai-chat-browse" type="button" class="ai-chat-top-btn" title="Browse file from disk…">Browse…</button>
+                <button id="btn-ai-chat-close-picker" type="button" class="sidebar-icon-btn" title="Close file picker">✕</button>
+              </div>
+              <div id="ai-chat-file-picker-list" class="ai-chat-file-picker-list"></div>
             </div>
             <textarea
               id="ai-chat-input"
