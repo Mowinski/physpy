@@ -4569,11 +4569,19 @@ dialog.matrix-modal::backdrop {
 }
 
 .ai-chat-status {
+  flex: 1;
+  min-width: 0;
   font-size: 11px;
   color: #e5c07b;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ai-chat-voice-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 .ai-chat-send-btn {
