@@ -151,15 +151,16 @@ body {
 
 /* Main workspace */
 #main {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
+  display: flex;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
 /* Collapsible File Explorer Sidebar */
 #sidebar {
   width: 240px;
+  flex-shrink: 0;
   background: #21252b;
   border-right: 1px solid var(--border);
   display: flex;
@@ -285,6 +286,7 @@ body {
 
 /* Center column: VS Code-style Tabs Bar + Notebook + Bottom Variables Drawer */
 #workspace-center {
+  flex: 1;
   display: grid;
   grid-template-rows: auto 1fr auto;
   min-height: 0;
@@ -1861,6 +1863,7 @@ body {
 /* Generated Python side pane */
 #python-pane {
   width: 38vw;
+  flex-shrink: 0;
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
