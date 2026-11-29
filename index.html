@@ -517,11 +517,31 @@
         </div>
         <p id="python-dialog-error" class="dialog-error" hidden></p>
         <div class="dialog-footer">
+          <button id="btn-reset-managed-python" type="button" title="Download and recreate the built-in Python 3.12 environment in ~/.physpy/runtime/.venv">Repair / Reset Built-in Python</button>
           <button id="btn-unbind-file-python" type="button" hidden title="Remove per-file interpreter binding from ~/.physpy/file_interpreters.json">Unbind File</button>
           <button type="submit" value="cancel">Cancel</button>
           <button type="submit" value="apply" class="primary">Use Interpreter</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="python-setup-dialog" aria-labelledby="python-setup-title">
+      <div class="python-setup-body">
+        <h2 id="python-setup-title">Setting up Built-in Python</h2>
+        <p class="dialog-hint">
+          Preparing an isolated Python 3.12 environment in <code>~/.physpy/runtime/.venv</code> with
+          <code>numpy</code>, <code>matplotlib</code>, <code>pint</code>, and <code>black</code>.
+        </p>
+        <div class="python-setup-progress-wrap">
+          <div id="python-setup-progress-bar" class="python-setup-progress-bar"></div>
+        </div>
+        <p id="python-setup-status" class="python-setup-status">Initializing…</p>
+        <p id="python-setup-error" class="dialog-error" hidden></p>
+        <div class="dialog-footer">
+          <button id="btn-python-setup-close" type="button" hidden>Close</button>
+          <button id="btn-python-setup-retry" type="button" class="primary" hidden>Retry</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="ipynb-dialog" closedby="any" aria-labelledby="ipynb-dialog-title">

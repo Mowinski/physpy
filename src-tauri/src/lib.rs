@@ -197,6 +197,23 @@ pub struct PythonListResponse {
     interpreters: Vec<PythonInterpreterInfo>,
 }
 
+#[derive(Serialize, Clone)]
+pub struct ManagedPythonStatus {
+    ready: bool,
+    venv_path: String,
+    python_path: Option<String>,
+    uv_available: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ManagedPythonProgress {
+    step: String,
+    message: String,
+    progress: u8,
+    done: bool,
+    error: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AiAssistResult {
     code: String,
@@ -459,6 +476,9 @@ fn python_exe() -> String {
     if let Ok(p) = std::env::var("PHYSPY_PYTHON") {
         return p;
     }
+    if let Some(managed_py) = managed_python_exe() {
+        return managed_py.to_string_lossy().into_owned();
+    }
     if cfg!(windows) {
         return "python".to_string();
     }
@@ -497,7 +517,12 @@ fn probe_python(path: &str) -> Result<PythonInterpreterInfo, String> {
     }
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let norm_path = normalize_interpreter_path(Path::new(path)).to_string_lossy().into_owned();
-    let label = if path.contains(".venv") || path.contains("/venv/") {
+    let is_managed = managed_venv_dir()
+        .map(|d| norm_path.starts_with(&*d.to_string_lossy()) || path.contains(".physpy/runtime/.venv") || path.contains(".physpy\\runtime\\.venv"))
+        .unwrap_or(false);
+    let label = if is_managed {
+        format!("Python {version} (PhysPy Built-in)")
+    } else if path.contains(".venv") || path.contains("/venv/") || path.contains("\\venv\\") {
         format!("Python {version} (venv)")
     } else if path.contains("homebrew") {
         format!("Python {version} (Homebrew)")
@@ -1704,11 +1729,18 @@ async fn list_python_interpreters(
         let mut candidates: Vec<PathBuf> = Vec::new();
 
         candidates.push(PathBuf::from(&current));
+        if let Some(managed_py) = managed_python_exe() {
+            candidates.push(managed_py);
+        }
         if let Some(ws) = workspace_dir {
             let ws_path = PathBuf::from(ws);
             candidates.push(ws_path.join(".venv/bin/python3"));
             candidates.push(ws_path.join("venv/bin/python3"));
             candidates.push(ws_path.join("transpiler/.venv/bin/python3"));
+            if cfg!(windows) {
+                candidates.push(ws_path.join(".venv/Scripts/python.exe"));
+                candidates.push(ws_path.join("venv/Scripts/python.exe"));
+            }
         }
         candidates.push(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../transpiler/.venv/bin/python3"),
@@ -1878,7 +1910,73 @@ async fn set_file_interpreter(
     .await
 }
 
+const MANAGED_PYTHON_VERSION: &str = "3.12";
+const MANAGED_BASE_PACKAGES: &[&str] = &[
+    "numpy>=2.2.6",
+    "matplotlib>=3.10.9",
+    "pint>=0.24.4",
+    "black>=24.0.0",
+];
+
+fn managed_runtime_dir() -> Option<PathBuf> {
+    home_dir_path().map(|h| h.join(".physpy").join("runtime"))
+}
+
+fn managed_venv_dir() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join(".venv"))
+}
+
+fn managed_python_install_dir() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join("python"))
+}
+
+fn managed_ready_marker() -> Option<PathBuf> {
+    managed_runtime_dir().map(|d| d.join(".ready"))
+}
+
+fn managed_python_exe() -> Option<PathBuf> {
+    let venv = managed_venv_dir()?;
+    get_python_exe_in_venv(&venv)
+}
+
 fn find_uv_exe() -> Option<PathBuf> {
+    // 1. Tauri bundled externalBin sidecar next to the current executable
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sidecar_name = if cfg!(windows) { "uv.exe" } else { "uv" };
+            let sidecar = dir.join(sidecar_name);
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
+        }
+    }
+    // 2. Development sidecar in src-tauri/binaries/uv-<target>
+    let binaries_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+    if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
+        let target_os = if cfg!(target_os = "macos") {
+            "apple-darwin"
+        } else if cfg!(target_os = "windows") {
+            "pc-windows"
+        } else {
+            "unknown-linux"
+        };
+        let target_arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with(&format!("uv-{target_arch}-{target_os}")) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    // 3. System uv on PATH or standard install locations
     if let Ok(out) = Command::new("uv").arg("--version").output() {
         if out.status.success() {
             return Some(PathBuf::from("uv"));
@@ -1886,17 +1984,237 @@ fn find_uv_exe() -> Option<PathBuf> {
     }
     let mut candidates = Vec::new();
     if let Some(home) = home_dir_path() {
-        candidates.push(home.join(".local/bin/uv"));
-        candidates.push(home.join(".cargo/bin/uv"));
+        if cfg!(windows) {
+            candidates.push(home.join(".local\\bin\\uv.exe"));
+            candidates.push(home.join(".cargo\\bin\\uv.exe"));
+        } else {
+            candidates.push(home.join(".local/bin/uv"));
+            candidates.push(home.join(".cargo/bin/uv"));
+        }
     }
-    candidates.push(PathBuf::from("/usr/local/bin/uv"));
-    candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
+    if !cfg!(windows) {
+        candidates.push(PathBuf::from("/usr/local/bin/uv"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
+    }
     for c in candidates {
         if c.is_file() {
             return Some(c);
         }
     }
     None
+}
+
+fn emit_managed_progress(
+    app: &tauri::AppHandle,
+    step: &str,
+    message: &str,
+    progress: u8,
+    done: bool,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "managed-python-progress",
+        ManagedPythonProgress {
+            step: step.to_string(),
+            message: message.to_string(),
+            progress,
+            done,
+            error,
+        },
+    );
+}
+
+#[tauri::command]
+async fn check_managed_python_status() -> Result<ManagedPythonStatus, String> {
+    blocking(move || {
+        let venv_dir = managed_venv_dir()
+            .ok_or_else(|| "Cannot determine home directory for ~/.physpy/runtime".to_string())?;
+        let py_exe = managed_python_exe();
+        let marker_ok = managed_ready_marker().map(|m| m.is_file()).unwrap_or(false);
+        let ready = py_exe.is_some() && marker_ok;
+        Ok(ManagedPythonStatus {
+            ready,
+            venv_path: venv_dir.to_string_lossy().into_owned(),
+            python_path: py_exe.map(|p| p.to_string_lossy().into_owned()),
+            uv_available: find_uv_exe().is_some(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn setup_managed_python(
+    app: tauri::AppHandle,
+    reset: Option<bool>,
+) -> Result<PythonInterpreterInfo, String> {
+    let do_reset = reset.unwrap_or(false);
+    blocking(move || {
+        let fail = |step: &str, msg: String| -> String {
+            emit_managed_progress(&app, step, &msg, 0, true, Some(msg.clone()));
+            msg
+        };
+
+        emit_managed_progress(&app, "uv", "Locating bundled uv runtime…", 10, false, None);
+        let uv = find_uv_exe().ok_or_else(|| {
+            fail(
+                "uv",
+                "Could not find bundled or system `uv` executable.".to_string(),
+            )
+        })?;
+
+        let runtime_dir = managed_runtime_dir().ok_or_else(|| {
+            fail("prepare", "Cannot determine home directory.".to_string())
+        })?;
+        let venv_dir = managed_venv_dir().unwrap();
+        let py_install_dir = managed_python_install_dir().unwrap();
+        let ready_marker = managed_ready_marker().unwrap();
+
+        if do_reset {
+            emit_managed_progress(
+                &app,
+                "prepare",
+                "Resetting ~/.physpy/runtime/.venv…",
+                15,
+                false,
+                None,
+            );
+            let _ = std::fs::remove_file(&ready_marker);
+            if venv_dir.exists() {
+                std::fs::remove_dir_all(&venv_dir).map_err(|e| {
+                    fail(
+                        "prepare",
+                        format!("Failed to remove {}: {e}", venv_dir.display()),
+                    )
+                })?;
+            }
+        }
+
+        std::fs::create_dir_all(&runtime_dir).map_err(|e| {
+            fail(
+                "prepare",
+                format!("Failed to create {}: {e}", runtime_dir.display()),
+            )
+        })?;
+        std::fs::create_dir_all(&py_install_dir).map_err(|e| {
+            fail(
+                "prepare",
+                format!("Failed to create {}: {e}", py_install_dir.display()),
+            )
+        })?;
+
+        emit_managed_progress(
+            &app,
+            "python",
+            &format!("Installing Python {MANAGED_PYTHON_VERSION} via uv…"),
+            30,
+            false,
+            None,
+        );
+        let py_out = Command::new(&uv)
+            .arg("python")
+            .arg("install")
+            .arg(MANAGED_PYTHON_VERSION)
+            .env("UV_PYTHON_INSTALL_DIR", &py_install_dir)
+            .output()
+            .map_err(|e| fail("python", format!("Failed to run `uv python install`: {e}")))?;
+        if !py_out.status.success() {
+            let stderr = String::from_utf8_lossy(&py_out.stderr);
+            return Err(fail(
+                "python",
+                format!("`uv python install {MANAGED_PYTHON_VERSION}` failed: {stderr}"),
+            ));
+        }
+
+        emit_managed_progress(
+            &app,
+            "venv",
+            "Creating virtual environment (~/.physpy/runtime/.venv)…",
+            55,
+            false,
+            None,
+        );
+        if !venv_dir.exists() || get_python_exe_in_venv(&venv_dir).is_none() {
+            let venv_out = Command::new(&uv)
+                .arg("venv")
+                .arg(&venv_dir)
+                .arg("--python")
+                .arg(MANAGED_PYTHON_VERSION)
+                .arg("--clear")
+                .env("UV_PYTHON_INSTALL_DIR", &py_install_dir)
+                .output()
+                .map_err(|e| fail("venv", format!("Failed to run `uv venv`: {e}")))?;
+            if !venv_out.status.success() {
+                let stderr = String::from_utf8_lossy(&venv_out.stderr);
+                return Err(fail("venv", format!("`uv venv` failed: {stderr}")));
+            }
+        }
+
+        let venv_py = get_python_exe_in_venv(&venv_dir).ok_or_else(|| {
+            fail(
+                "venv",
+                format!(
+                    "Created venv at {}, but Python executable was not found.",
+                    venv_dir.display()
+                ),
+            )
+        })?;
+
+        emit_managed_progress(
+            &app,
+            "packages",
+            "Installing scientific packages (numpy, matplotlib, pint, black)…",
+            75,
+            false,
+            None,
+        );
+        let mut pip_cmd = Command::new(&uv);
+        pip_cmd
+            .arg("pip")
+            .arg("install")
+            .arg("--python")
+            .arg(&venv_py);
+        for pkg in MANAGED_BASE_PACKAGES {
+            pip_cmd.arg(pkg);
+        }
+        let pip_out = pip_cmd
+            .output()
+            .map_err(|e| fail("packages", format!("Failed to run `uv pip install`: {e}")))?;
+        if !pip_out.status.success() {
+            let stderr = String::from_utf8_lossy(&pip_out.stderr);
+            return Err(fail(
+                "packages",
+                format!("Package installation failed: {stderr}"),
+            ));
+        }
+
+        emit_managed_progress(&app, "verify", "Verifying built-in Python…", 95, false, None);
+        std::fs::write(&ready_marker, format!("{MANAGED_PYTHON_VERSION}\n")).map_err(|e| {
+            fail("verify", format!("Failed to write ready marker: {e}"))
+        })?;
+
+        let info = probe_python(&venv_py.to_string_lossy())
+            .map_err(|e| fail("verify", format!("Failed to verify built-in Python: {e}")))?;
+
+        {
+            let mut sel = selected_python_mutex().lock().map_err(|e| e.to_string())?;
+            *sel = Some(info.path.clone());
+        }
+        {
+            let mut guard = worker_mutex().lock().map_err(|e| e.to_string())?;
+            *guard = None;
+        }
+
+        emit_managed_progress(
+            &app,
+            "done",
+            "Built-in Python environment is ready.",
+            100,
+            true,
+            None,
+        );
+        Ok(info)
+    })
+    .await
 }
 
 fn get_python_exe_in_venv(venv_dir: &Path) -> Option<PathBuf> {
@@ -2728,6 +3046,8 @@ pub fn run() {
             set_python_interpreter,
             get_file_interpreter,
             set_file_interpreter,
+            check_managed_python_status,
+            setup_managed_python,
             create_venv,
             install_requirements,
             resolve_venv,
@@ -2990,5 +3310,15 @@ ai:
         assert_eq!(scope_saved.effective.tab_size, 8);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_managed_python_paths_and_uv_sidecar() {
+        let runtime_dir = managed_runtime_dir().expect("home dir should exist");
+        assert!(runtime_dir.ends_with(".physpy/runtime") || runtime_dir.ends_with(".physpy\\runtime"));
+        let venv_dir = managed_venv_dir().unwrap();
+        assert_eq!(venv_dir, runtime_dir.join(".venv"));
+        let uv = find_uv_exe();
+        assert!(uv.is_some(), "uv sidecar or system uv should be found");
     }
 }

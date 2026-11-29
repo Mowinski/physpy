@@ -1250,6 +1250,15 @@ async function applyHierarchicalConfig(
       } catch {
         // ignore invalid python_path
       }
+    } else if (isInitialBoot && !cfg.python_path && !activeInterpreterPath && backend.inTauri) {
+      try {
+        const status = await backend.checkManagedPythonStatus();
+        if (!status.ready && status.uv_available) {
+          await runManagedPythonSetup(false);
+        }
+      } catch {
+        // ignore managed python check failures at startup
+      }
     }
     await refreshInterpreterBadge();
     applyConstantOverridesEverywhere(cfg.constants ?? {}, true);
@@ -2057,6 +2066,72 @@ $<HTMLFormElement>("python-dialog-form").addEventListener("submit", (e) => {
     e.preventDefault();
     void applyPythonSelection();
   }
+});
+
+let managedPythonSetupRunning = false;
+
+async function runManagedPythonSetup(reset: boolean): Promise<void> {
+  if (!backend.inTauri || managedPythonSetupRunning) return;
+  managedPythonSetupRunning = true;
+
+  const setupDialog = $<HTMLDialogElement>("python-setup-dialog");
+  const progressBar = $("python-setup-progress-bar");
+  const statusEl = $("python-setup-status");
+  const errorEl = $("python-setup-error");
+  const closeBtn = $<HTMLButtonElement>("btn-python-setup-close");
+  const retryBtn = $<HTMLButtonElement>("btn-python-setup-retry");
+
+  progressBar.style.width = "5%";
+  statusEl.textContent = reset
+    ? "Resetting built-in Python environment…"
+    : "Preparing built-in Python environment…";
+  errorEl.hidden = true;
+  errorEl.textContent = "";
+  closeBtn.hidden = true;
+  retryBtn.hidden = true;
+
+  if (!setupDialog.open) {
+    setupDialog.showModal();
+  }
+
+  const unlisten = await backend.onManagedPythonProgress((p) => {
+    progressBar.style.width = `${Math.max(5, Math.min(100, p.progress))}%`;
+    statusEl.textContent = p.message;
+    if (p.error) {
+      errorEl.hidden = false;
+      errorEl.textContent = p.error;
+    }
+  });
+
+  try {
+    const info = await backend.setupManagedPython(reset);
+    updateActiveInterpreterUI(info);
+    await resetSession(true);
+    setStatus(`Built-in Python ${info.version} is ready (${info.path})`);
+    if (setupDialog.open) setupDialog.close();
+  } catch (e) {
+    errorEl.hidden = false;
+    errorEl.textContent = String(e);
+    closeBtn.hidden = false;
+    retryBtn.hidden = false;
+  } finally {
+    unlisten();
+    managedPythonSetupRunning = false;
+  }
+}
+
+$("btn-reset-managed-python").addEventListener("click", () => {
+  if (pythonDialog.open) pythonDialog.close();
+  void runManagedPythonSetup(true);
+});
+
+$("btn-python-setup-close").addEventListener("click", () => {
+  const setupDialog = $<HTMLDialogElement>("python-setup-dialog");
+  if (setupDialog.open) setupDialog.close();
+});
+
+$("btn-python-setup-retry").addEventListener("click", () => {
+  void runManagedPythonSetup(true);
 });
 
 $("btn-browse-python").addEventListener("click", async () => {
