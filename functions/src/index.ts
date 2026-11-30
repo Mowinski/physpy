@@ -8,10 +8,16 @@ import { onRequest, type Request } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
 import type { Response } from "express";
 import {
+  type AiOperation,
+  classifyModelTier,
+  estimateAiCostUsd,
   isAdminClaim,
   matchesUserSearch,
   normalizeAdminUserRecord,
+  normalizeAiAggregateDoc,
+  validateAdminUidBody,
   validateAdminUpdateBody,
+  validateRemoteConfigUpdateBody,
 } from "./adminHelpers.js";
 
 initializeApp();
@@ -28,16 +34,48 @@ const DEFAULT_CLOUD_AI_MODEL_FREE = "gemini-2.5-flash";
 const DEFAULT_CLOUD_AI_MODEL_PRO = "gemini-3.1-pro-preview";
 const REMOTE_CONFIG_CACHE_TTL_MS = 60_000;
 
-let cachedRemoteModels: { free: string; pro: string; fetchedAt: number } | null = null;
+interface CloudRemoteConfigValues {
+  freeModel: string;
+  proModel: string;
+  freeAiDailyLimit: number;
+  proAiDailyLimit: number;
+  freeMaxReports: number;
+}
 
-async function getCloudAiModelsFromRemoteConfig(): Promise<{ free: string; pro: string }> {
+let cachedRemoteConfig: (CloudRemoteConfigValues & { fetchedAt: number }) | null = null;
+
+function parseRemoteInt(paramValue: unknown, fallback: number): number {
+  if (
+    paramValue &&
+    typeof paramValue === "object" &&
+    "value" in paramValue &&
+    typeof (paramValue as { value?: unknown }).value === "string"
+  ) {
+    const parsed = Number.parseInt((paramValue as { value: string }).value.trim(), 10);
+    if (Number.isInteger(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+async function getCloudRemoteConfig(): Promise<CloudRemoteConfigValues> {
   const now = Date.now();
-  if (cachedRemoteModels && now - cachedRemoteModels.fetchedAt < REMOTE_CONFIG_CACHE_TTL_MS) {
-    return { free: cachedRemoteModels.free, pro: cachedRemoteModels.pro };
+  if (cachedRemoteConfig && now - cachedRemoteConfig.fetchedAt < REMOTE_CONFIG_CACHE_TTL_MS) {
+    return {
+      freeModel: cachedRemoteConfig.freeModel,
+      proModel: cachedRemoteConfig.proModel,
+      freeAiDailyLimit: cachedRemoteConfig.freeAiDailyLimit,
+      proAiDailyLimit: cachedRemoteConfig.proAiDailyLimit,
+      freeMaxReports: cachedRemoteConfig.freeMaxReports,
+    };
   }
 
-  let free = DEFAULT_CLOUD_AI_MODEL_FREE;
-  let pro = DEFAULT_CLOUD_AI_MODEL_PRO;
+  let freeModel = DEFAULT_CLOUD_AI_MODEL_FREE;
+  let proModel = DEFAULT_CLOUD_AI_MODEL_PRO;
+  let freeAiDailyLimit = DEFAULT_FREE_AI_DAILY_LIMIT;
+  let proAiDailyLimit = DEFAULT_PRO_AI_DAILY_LIMIT;
+  let freeMaxReports = DEFAULT_FREE_MAX_REPORTS;
 
   try {
     const template = await getRemoteConfig().getTemplate();
@@ -46,17 +84,41 @@ async function getCloudAiModelsFromRemoteConfig(): Promise<{ free: string; pro: 
     const proVal = params.ai_model_pro?.defaultValue;
 
     if (freeVal && "value" in freeVal && typeof freeVal.value === "string" && freeVal.value.trim()) {
-      free = freeVal.value.trim();
+      freeModel = freeVal.value.trim();
     }
     if (proVal && "value" in proVal && typeof proVal.value === "string" && proVal.value.trim()) {
-      pro = proVal.value.trim();
+      proModel = proVal.value.trim();
     }
+    freeAiDailyLimit = parseRemoteInt(
+      params.ai_daily_limit_free?.defaultValue,
+      DEFAULT_FREE_AI_DAILY_LIMIT,
+    );
+    proAiDailyLimit = parseRemoteInt(
+      params.ai_daily_limit_pro?.defaultValue,
+      DEFAULT_PRO_AI_DAILY_LIMIT,
+    );
+    freeMaxReports = parseRemoteInt(
+      params.max_reports_free?.defaultValue,
+      DEFAULT_FREE_MAX_REPORTS,
+    );
   } catch {
     // Fall back to defaults if Remote Config hasn't been initialized yet
   }
 
-  cachedRemoteModels = { free, pro, fetchedAt: now };
-  return { free, pro };
+  cachedRemoteConfig = {
+    freeModel,
+    proModel,
+    freeAiDailyLimit,
+    proAiDailyLimit,
+    freeMaxReports,
+    fetchedAt: now,
+  };
+  return { freeModel, proModel, freeAiDailyLimit, proAiDailyLimit, freeMaxReports };
+}
+
+async function getCloudAiModelsFromRemoteConfig(): Promise<{ free: string; pro: string }> {
+  const cfg = await getCloudRemoteConfig();
+  return { free: cfg.freeModel, pro: cfg.proModel };
 }
 
 interface UserProfile {
@@ -125,7 +187,7 @@ async function verifyAdminRequest(req: Request, res: Response): Promise<DecodedI
 async function ensureUserProfile(uid: string, email?: string): Promise<UserProfile> {
   const db = getFirestore();
   const userRef = db.collection("users").doc(uid);
-  const snap = await userRef.get();
+  const [snap, remoteCfg] = await Promise.all([userRef.get(), getCloudRemoteConfig()]);
   if (snap.exists) {
     const data = snap.data() as Partial<UserProfile>;
     const plan = data.plan === "pro" ? "pro" : "free";
@@ -133,7 +195,7 @@ async function ensureUserProfile(uid: string, email?: string): Promise<UserProfi
     const sameDay = data.aiQuotaDate === today;
     return {
       plan,
-      maxReports: typeof data.maxReports === "number" ? data.maxReports : DEFAULT_FREE_MAX_REPORTS,
+      maxReports: typeof data.maxReports === "number" ? data.maxReports : remoteCfg.freeMaxReports,
       reportsCount: typeof data.reportsCount === "number" ? data.reportsCount : 0,
       email: data.email ?? email,
       aiModel: typeof data.aiModel === "string" && data.aiModel.trim() ? data.aiModel.trim() : undefined,
@@ -141,8 +203,8 @@ async function ensureUserProfile(uid: string, email?: string): Promise<UserProfi
         typeof data.aiDailyLimit === "number"
           ? data.aiDailyLimit
           : plan === "pro"
-            ? DEFAULT_PRO_AI_DAILY_LIMIT
-            : DEFAULT_FREE_AI_DAILY_LIMIT,
+            ? remoteCfg.proAiDailyLimit
+            : remoteCfg.freeAiDailyLimit,
       aiRequestsToday: sameDay && typeof data.aiRequestsToday === "number" ? data.aiRequestsToday : 0,
       aiQuotaDate: today,
       aiTokensTotal: typeof data.aiTokensTotal === "number" ? data.aiTokensTotal : 0,
@@ -153,9 +215,9 @@ async function ensureUserProfile(uid: string, email?: string): Promise<UserProfi
   const today = new Date().toISOString().slice(0, 10);
   const profile: UserProfile = {
     plan: "free",
-    maxReports: DEFAULT_FREE_MAX_REPORTS,
+    maxReports: remoteCfg.freeMaxReports,
     reportsCount: 0,
-    aiDailyLimit: DEFAULT_FREE_AI_DAILY_LIMIT,
+    aiDailyLimit: remoteCfg.freeAiDailyLimit,
     aiRequestsToday: 0,
     aiQuotaDate: today,
     aiTokensTotal: 0,
@@ -597,12 +659,22 @@ async function callGeminiApi(params: {
   return { text, usage };
 }
 
-async function recordAiUsage(uid: string, totalTokens: number | null): Promise<void> {
+async function recordAiUsage(
+  uid: string,
+  operation: AiOperation,
+  model: string,
+  usage: GeminiUsage,
+): Promise<void> {
   const db = getFirestore();
   const userRef = db.collection("users").doc(uid);
   const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const inputTokens = Math.max(0, usage.input_tokens ?? 0);
+  const outputTokens = Math.max(0, usage.output_tokens ?? 0);
+  const totalTokens = Math.max(0, usage.total_tokens ?? inputTokens + outputTokens);
+  const tier = classifyModelTier(model);
 
-  await db.runTransaction(async (tx) => {
+  const userUpdatePromise = db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     const data = (snap.data() ?? {}) as Partial<UserProfile>;
     const sameDay = data.aiQuotaDate === today;
@@ -612,11 +684,65 @@ async function recordAiUsage(uid: string, totalTokens: number | null): Promise<v
       {
         aiQuotaDate: today,
         aiRequestsToday: prevToday + 1,
-        aiTokensTotal: FieldValue.increment(totalTokens ?? 0),
+        aiTokensTotal: FieldValue.increment(totalTokens),
+        aiInputTokensTotal: FieldValue.increment(inputTokens),
+        aiOutputTokensTotal: FieldValue.increment(outputTokens),
+        aiLastModel: model,
+        aiLastUsedAt: FieldValue.serverTimestamp(),
+        aiUsageByOp: {
+          [operation]: {
+            requests: FieldValue.increment(1),
+            totalTokens: FieldValue.increment(totalTokens),
+          },
+        },
+        aiUsageByTier: {
+          [tier]: {
+            requests: FieldValue.increment(1),
+            inputTokens: FieldValue.increment(inputTokens),
+            outputTokens: FieldValue.increment(outputTokens),
+            totalTokens: FieldValue.increment(totalTokens),
+          },
+        },
       },
       { merge: true },
     );
   });
+
+  const aggregateIncrement = {
+    requests: FieldValue.increment(1),
+    inputTokens: FieldValue.increment(inputTokens),
+    outputTokens: FieldValue.increment(outputTokens),
+    totalTokens: FieldValue.increment(totalTokens),
+    byOp: {
+      [operation]: {
+        requests: FieldValue.increment(1),
+        inputTokens: FieldValue.increment(inputTokens),
+        outputTokens: FieldValue.increment(outputTokens),
+        totalTokens: FieldValue.increment(totalTokens),
+      },
+    },
+    byTier: {
+      [tier]: {
+        requests: FieldValue.increment(1),
+        inputTokens: FieldValue.increment(inputTokens),
+        outputTokens: FieldValue.increment(outputTokens),
+        totalTokens: FieldValue.increment(totalTokens),
+      },
+    },
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  const dailyPromise = db
+    .collection("ai_usage_daily")
+    .doc(today)
+    .set({ date: today, month, ...aggregateIncrement }, { merge: true });
+
+  const monthlyPromise = db
+    .collection("ai_usage_monthly")
+    .doc(month)
+    .set({ month, ...aggregateIncrement }, { merge: true });
+
+  await Promise.all([userUpdatePromise, dailyPromise, monthlyPromise]);
 }
 
 /**
@@ -768,7 +894,7 @@ export const cloudAiAssist = onRequest(
         parsed = { code: text, explanation: "" };
       }
 
-      await recordAiUsage(decoded.uid, usage.total_tokens);
+      await recordAiUsage(decoded.uid, "assist", model, usage);
 
       res.status(200).json({
         code: typeof parsed.code === "string" ? parsed.code : cellSource,
@@ -922,7 +1048,7 @@ export const cloudAiChat = onRequest(
         contents,
       });
 
-      await recordAiUsage(decoded.uid, usage.total_tokens);
+      await recordAiUsage(decoded.uid, "chat", model, usage);
 
       res.status(200).json({
         reply: text,
@@ -1112,7 +1238,7 @@ export const cloudVoiceRefine = onRequest(
         hasActiveCell && parsed.target === "current_cell" ? "current_cell" : "new_cell";
       const useContext = typeof parsed.useContext === "boolean" ? parsed.useContext : true;
 
-      await recordAiUsage(decoded.uid, usage.total_tokens);
+      await recordAiUsage(decoded.uid, "voice", model, usage);
 
       res.status(200).json({
         transcript,
@@ -1295,5 +1421,432 @@ export const adminUpdateUser = onRequest(
     );
 
     res.status(200).json({ updated: true, user });
+  },
+);
+
+async function getAdminProfileDefaults() {
+  const cfg = await getCloudRemoteConfig();
+  return {
+    freeMaxReports: cfg.freeMaxReports,
+    freeAiDailyLimit: cfg.freeAiDailyLimit,
+    proAiDailyLimit: cfg.proAiDailyLimit,
+  };
+}
+
+/**
+ * Returns AI usage aggregates (today, current month, daily/monthly history,
+ * per-operation & per-model-tier cost breakdown) and top users by token usage.
+ * Requires Firebase Custom Claim `admin: true`.
+ * GET /adminGetAiUsageStats?days=14&months=6&topLimit=10
+ */
+export const adminGetAiUsageStats = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    const rawDays = Number.parseInt(String(req.query.days ?? "14"), 10);
+    const days = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 90) : 14;
+    const rawMonths = Number.parseInt(String(req.query.months ?? "6"), 10);
+    const months = Number.isFinite(rawMonths) ? Math.min(Math.max(rawMonths, 1), 24) : 6;
+    const rawTop = Number.parseInt(String(req.query.topLimit ?? "10"), 10);
+    const topLimit = Number.isFinite(rawTop) ? Math.min(Math.max(rawTop, 1), 50) : 10;
+
+    const db = getFirestore();
+    const today = new Date().toISOString().slice(0, 10);
+    const currentMonth = today.slice(0, 7);
+
+    const [dailySnap, monthlySnap, topUsersSnap, allUsersSnap, allMonthlySnap, defaults] =
+      await Promise.all([
+        db.collection("ai_usage_daily").orderBy("date", "desc").limit(days).get(),
+        db.collection("ai_usage_monthly").orderBy("month", "desc").limit(months).get(),
+        db.collection("users").orderBy("aiTokensTotal", "desc").limit(topLimit).get(),
+        db.collection("users").limit(2000).get(),
+        db.collection("ai_usage_monthly").limit(120).get(),
+        getAdminProfileDefaults(),
+      ]);
+
+    const dailyHistory = dailySnap.docs.map((doc) =>
+      normalizeAiAggregateDoc(doc.id, (doc.data() ?? {}) as Record<string, unknown>),
+    );
+    const monthlyHistory = monthlySnap.docs.map((doc) =>
+      normalizeAiAggregateDoc(doc.id, (doc.data() ?? {}) as Record<string, unknown>),
+    );
+
+    const todayDoc =
+      dailyHistory.find((d) => d.id === today) ?? normalizeAiAggregateDoc(today, {});
+    const currentMonthDoc =
+      monthlyHistory.find((m) => m.id === currentMonth) ??
+      normalizeAiAggregateDoc(currentMonth, {});
+
+    // Sum all monthly buckets for overall totals
+    const totalsRaw = {
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      byOp: {
+        assist: { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        chat: { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        voice: { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      },
+      byTier: {
+        flash: { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        pro: { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      },
+    };
+
+    for (const mDoc of allMonthlySnap.docs) {
+      const norm = normalizeAiAggregateDoc(mDoc.id, (mDoc.data() ?? {}) as Record<string, unknown>);
+      totalsRaw.requests += norm.requests;
+      totalsRaw.inputTokens += norm.inputTokens;
+      totalsRaw.outputTokens += norm.outputTokens;
+      totalsRaw.totalTokens += norm.totalTokens;
+      for (const op of ["assist", "chat", "voice"] as const) {
+        totalsRaw.byOp[op].requests += norm.byOp[op].requests;
+        totalsRaw.byOp[op].inputTokens += norm.byOp[op].inputTokens;
+        totalsRaw.byOp[op].outputTokens += norm.byOp[op].outputTokens;
+        totalsRaw.byOp[op].totalTokens += norm.byOp[op].totalTokens;
+      }
+      for (const tier of ["flash", "pro"] as const) {
+        totalsRaw.byTier[tier].requests += norm.byTier[tier].requests;
+        totalsRaw.byTier[tier].inputTokens += norm.byTier[tier].inputTokens;
+        totalsRaw.byTier[tier].outputTokens += norm.byTier[tier].outputTokens;
+        totalsRaw.byTier[tier].totalTokens += norm.byTier[tier].totalTokens;
+      }
+    }
+    const totals = normalizeAiAggregateDoc("all", totalsRaw);
+
+    const computeUserCost = (
+      data: Record<string, unknown>,
+      user: ReturnType<typeof normalizeAdminUserRecord>,
+    ): number => {
+      const byTier = (data.aiUsageByTier && typeof data.aiUsageByTier === "object"
+        ? data.aiUsageByTier
+        : {}) as Record<string, Record<string, unknown>>;
+
+      const flashIn = typeof byTier.flash?.inputTokens === "number" ? byTier.flash.inputTokens : 0;
+      const flashOut = typeof byTier.flash?.outputTokens === "number" ? byTier.flash.outputTokens : 0;
+      const flashTotal = typeof byTier.flash?.totalTokens === "number" ? byTier.flash.totalTokens : 0;
+      const proIn = typeof byTier.pro?.inputTokens === "number" ? byTier.pro.inputTokens : 0;
+      const proOut = typeof byTier.pro?.outputTokens === "number" ? byTier.pro.outputTokens : 0;
+      const proTotal = typeof byTier.pro?.totalTokens === "number" ? byTier.pro.totalTokens : 0;
+
+      let cost = 0;
+      if (flashTotal > 0 || proTotal > 0 || flashIn > 0 || proIn > 0) {
+        cost =
+          estimateAiCostUsd("flash", flashIn, flashOut, flashTotal) +
+          estimateAiCostUsd("pro", proIn, proOut, proTotal);
+      } else if (user.aiTokensTotal > 0) {
+        const fallbackTier = classifyModelTier(
+          user.aiModel ?? (user.plan === "pro" ? "pro" : "flash"),
+        );
+        cost = estimateAiCostUsd(fallbackTier, 0, 0, user.aiTokensTotal);
+      }
+      return Math.round(cost * 1_000_000) / 1_000_000;
+    };
+
+    let usersTotalTokens = 0;
+    let usersTotalCostUsd = 0;
+    for (const doc of allUsersSnap.docs) {
+      const data = (doc.data() ?? {}) as Record<string, unknown>;
+      const user = normalizeAdminUserRecord(doc.id, data, defaults, today);
+      usersTotalTokens += user.aiTokensTotal;
+      usersTotalCostUsd += computeUserCost(data, user);
+    }
+    usersTotalCostUsd = Math.round(usersTotalCostUsd * 1_000_000) / 1_000_000;
+
+    const legacyTokens = Math.max(0, usersTotalTokens - totals.totalTokens);
+    const totalsWithLegacy = {
+      ...totals,
+      totalTokens: Math.max(totals.totalTokens, usersTotalTokens),
+      estimatedCostUsd: Math.max(totals.estimatedCostUsd, usersTotalCostUsd),
+      legacyTokens,
+    };
+
+    const topUsers = topUsersSnap.docs.map((doc) => {
+      const data = (doc.data() ?? {}) as Record<string, unknown>;
+      const user = normalizeAdminUserRecord(doc.id, data, defaults, today);
+      return {
+        ...user,
+        estimatedCostUsd: computeUserCost(data, user),
+      };
+    });
+
+    res.status(200).json({
+      today: todayDoc,
+      currentMonth: currentMonthDoc,
+      totals: totalsWithLegacy,
+      dailyHistory,
+      monthlyHistory,
+      topUsers,
+    });
+  },
+);
+
+/**
+ * Resets a user's daily AI request counter (`aiRequestsToday = 0`).
+ * Requires Firebase Custom Claim `admin: true`.
+ * POST /adminResetUserQuota
+ * Body: { uid }
+ */
+export const adminResetUserQuota = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    const validation = validateAdminUidBody((req.body ?? {}) as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error, message: validation.message });
+      return;
+    }
+
+    const { uid } = validation;
+    const db = getFirestore();
+    const userRef = db.collection("users").doc(uid);
+    const snap = await userRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "USER_NOT_FOUND", message: `User '${uid}' not found.` });
+      return;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    await userRef.set(
+      {
+        aiRequestsToday: 0,
+        aiQuotaDate: today,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    const [updatedSnap, defaults] = await Promise.all([userRef.get(), getAdminProfileDefaults()]);
+    const user = normalizeAdminUserRecord(
+      uid,
+      (updatedSnap.data() ?? {}) as Record<string, unknown>,
+      defaults,
+      today,
+    );
+
+    res.status(200).json({ reset: true, user });
+  },
+);
+
+/**
+ * Reads the current Firebase Remote Config parameters for Cloud AI models and default limits.
+ * Requires Firebase Custom Claim `admin: true`.
+ * GET /adminGetRemoteConfig
+ */
+export const adminGetRemoteConfig = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    try {
+      const template = await getRemoteConfig().getTemplate();
+      const params = template.parameters ?? {};
+      const freeVal = params.ai_model_free?.defaultValue;
+      const proVal = params.ai_model_pro?.defaultValue;
+
+      const ai_model_free =
+        freeVal && "value" in freeVal && typeof freeVal.value === "string" && freeVal.value.trim()
+          ? freeVal.value.trim()
+          : DEFAULT_CLOUD_AI_MODEL_FREE;
+      const ai_model_pro =
+        proVal && "value" in proVal && typeof proVal.value === "string" && proVal.value.trim()
+          ? proVal.value.trim()
+          : DEFAULT_CLOUD_AI_MODEL_PRO;
+
+      res.status(200).json({
+        ai_model_free,
+        ai_model_pro,
+        ai_daily_limit_free: parseRemoteInt(
+          params.ai_daily_limit_free?.defaultValue,
+          DEFAULT_FREE_AI_DAILY_LIMIT,
+        ),
+        ai_daily_limit_pro: parseRemoteInt(
+          params.ai_daily_limit_pro?.defaultValue,
+          DEFAULT_PRO_AI_DAILY_LIMIT,
+        ),
+        max_reports_free: parseRemoteInt(
+          params.max_reports_free?.defaultValue,
+          DEFAULT_FREE_MAX_REPORTS,
+        ),
+        cacheTtlSeconds: Math.round(REMOTE_CONFIG_CACHE_TTL_MS / 1000),
+        versionNumber: template.version?.versionNumber ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: "REMOTE_CONFIG_READ_ERROR",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+);
+
+/**
+ * Updates and publishes Firebase Remote Config parameters (AI models, default limits, or emergency kill-switch).
+ * Requires Firebase Custom Claim `admin: true`.
+ * POST /adminUpdateRemoteConfig
+ */
+export const adminUpdateRemoteConfig = onRequest(
+  { region: REGION, invoker: "public", maxInstances: 10 },
+  async (req, res) => {
+    setCorsHeaders(res);
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST" && req.method !== "PATCH") {
+      res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    const admin = await verifyAdminRequest(req, res);
+    if (!admin) return;
+
+    const validation = validateRemoteConfigUpdateBody(
+      (req.body ?? {}) as Record<string, unknown>,
+      DEFAULT_CLOUD_AI_MODEL_FREE,
+    );
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error, message: validation.message });
+      return;
+    }
+
+    const { killSwitch, updates } = validation;
+    const rc = getRemoteConfig();
+
+    try {
+      const template = await rc.getTemplate();
+      template.parameters = template.parameters ?? {};
+
+      const setStringParam = (key: string, value: string, description: string) => {
+        const existing = template.parameters[key] ?? {};
+        template.parameters[key] = {
+          ...existing,
+          description: existing.description || description,
+          valueType: "STRING",
+          defaultValue: { value },
+        };
+      };
+
+      const setNumberParam = (key: string, value: number, description: string) => {
+        const existing = template.parameters[key] ?? {};
+        template.parameters[key] = {
+          ...existing,
+          description: existing.description || description,
+          valueType: "NUMBER",
+          defaultValue: { value: String(value) },
+        };
+      };
+
+      if (updates.ai_model_free !== undefined) {
+        setStringParam(
+          "ai_model_free",
+          updates.ai_model_free,
+          "Gemini model used by PhysPy Cloud Agent for Free plan users.",
+        );
+      }
+      if (updates.ai_model_pro !== undefined) {
+        setStringParam(
+          "ai_model_pro",
+          updates.ai_model_pro,
+          "Gemini model used by PhysPy Cloud Agent for Pro plan users.",
+        );
+      }
+      if (updates.ai_daily_limit_free !== undefined) {
+        setNumberParam(
+          "ai_daily_limit_free",
+          updates.ai_daily_limit_free,
+          "Default daily AI request limit for Free plan users.",
+        );
+      }
+      if (updates.ai_daily_limit_pro !== undefined) {
+        setNumberParam(
+          "ai_daily_limit_pro",
+          updates.ai_daily_limit_pro,
+          "Default daily AI request limit for Pro plan users.",
+        );
+      }
+      if (updates.max_reports_free !== undefined) {
+        setNumberParam(
+          "max_reports_free",
+          updates.max_reports_free,
+          "Default published reports limit for Free plan users.",
+        );
+      }
+
+      const published = await rc.publishTemplate(template);
+      const params = published.parameters ?? {};
+      const freeVal = params.ai_model_free?.defaultValue;
+      const proVal = params.ai_model_pro?.defaultValue;
+
+      res.status(200).json({
+        updated: true,
+        killSwitch,
+        cacheTtlSeconds: Math.round(REMOTE_CONFIG_CACHE_TTL_MS / 1000),
+        versionNumber: published.version?.versionNumber ?? null,
+        config: {
+          ai_model_free:
+            freeVal && "value" in freeVal && typeof freeVal.value === "string"
+              ? freeVal.value
+              : DEFAULT_CLOUD_AI_MODEL_FREE,
+          ai_model_pro:
+            proVal && "value" in proVal && typeof proVal.value === "string"
+              ? proVal.value
+              : DEFAULT_CLOUD_AI_MODEL_PRO,
+          ai_daily_limit_free: parseRemoteInt(
+            params.ai_daily_limit_free?.defaultValue,
+            DEFAULT_FREE_AI_DAILY_LIMIT,
+          ),
+          ai_daily_limit_pro: parseRemoteInt(
+            params.ai_daily_limit_pro?.defaultValue,
+            DEFAULT_PRO_AI_DAILY_LIMIT,
+          ),
+          max_reports_free: parseRemoteInt(
+            params.max_reports_free?.defaultValue,
+            DEFAULT_FREE_MAX_REPORTS,
+          ),
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: "REMOTE_CONFIG_UPDATE_ERROR",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   },
 );

@@ -13,6 +13,27 @@
       },
       "description": "Gemini model used by PhysPy Cloud Agent for Pro plan users.",
       "valueType": "STRING"
+    },
+    "ai_daily_limit_free": {
+      "defaultValue": {
+        "value": "30"
+      },
+      "description": "Default daily AI request limit for Free plan users.",
+      "valueType": "NUMBER"
+    },
+    "ai_daily_limit_pro": {
+      "defaultValue": {
+        "value": "500"
+      },
+      "description": "Default daily AI request limit for Pro plan users.",
+      "valueType": "NUMBER"
+    },
+    "max_reports_free": {
+      "defaultValue": {
+        "value": "10"
+      },
+      "description": "Default published reports limit for Free plan users.",
+      "valueType": "NUMBER"
     }
   }
 }
