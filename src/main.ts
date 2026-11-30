@@ -37,6 +37,7 @@ import {
   updateVariableDescriptionInSource,
 } from "./variableDescriptions";
 import { toRelativePath } from "./pathUtils";
+import { formatWarningLocationLabel } from "./warningUtils";
 import {
   type AiChatContextFile,
   type AttachedFileDescriptor,
@@ -3052,8 +3053,99 @@ function fileIcon(name: string): string {
   return "❓";
 }
 
+function validateEntryName(value: string): string | null {
+  if (!value) return "Name cannot be empty.";
+  if (value === "." || value === "..") return "Invalid name.";
+  if (/[\\/]/.test(value)) return "Name cannot contain path separators (/ or \\).";
+  return null;
+}
+
+function openTextPromptDialog(opts: {
+  title: string;
+  label: string;
+  defaultValue?: string;
+  confirmLabel?: string;
+  selectStem?: boolean;
+  validate?: (value: string) => string | null;
+}): Promise<string | null> {
+  const dialog = document.getElementById("text-prompt-dialog") as HTMLDialogElement | null;
+  const form = document.getElementById("text-prompt-form") as HTMLFormElement | null;
+  const titleEl = document.getElementById("text-prompt-title") as HTMLHeadingElement | null;
+  const labelEl = document.getElementById("text-prompt-label") as HTMLLabelElement | null;
+  const inputEl = document.getElementById("text-prompt-input") as HTMLInputElement | null;
+  const errorEl = document.getElementById("text-prompt-error") as HTMLParagraphElement | null;
+  const cancelBtn = document.getElementById("btn-cancel-text-prompt") as HTMLButtonElement | null;
+  const confirmBtn = document.getElementById("btn-confirm-text-prompt") as HTMLButtonElement | null;
+
+  if (!dialog || !form || !titleEl || !labelEl || !inputEl || !errorEl || !cancelBtn || !confirmBtn) {
+    return Promise.resolve(null);
+  }
+
+  titleEl.textContent = opts.title;
+  labelEl.textContent = opts.label;
+  confirmBtn.textContent = opts.confirmLabel ?? "OK";
+  inputEl.value = opts.defaultValue ?? "";
+  errorEl.textContent = "";
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    const onSubmit = (e: SubmitEvent) => {
+      const trimmed = inputEl.value.trim();
+      const err = opts.validate ? opts.validate(trimmed) : null;
+      if (err) {
+        e.preventDefault();
+        errorEl.textContent = err;
+        inputEl.focus();
+      }
+    };
+
+    const onCancelClick = () => {
+      dialog.close("");
+    };
+
+    const onInput = () => {
+      if (errorEl.textContent) errorEl.textContent = "";
+    };
+
+    const onClose = () => {
+      form.removeEventListener("submit", onSubmit);
+      cancelBtn.removeEventListener("click", onCancelClick);
+      inputEl.removeEventListener("input", onInput);
+      dialog.removeEventListener("close", onClose);
+      const result = dialog.returnValue === "confirm" ? inputEl.value.trim() : null;
+      dialog.returnValue = "";
+      resolve(result);
+    };
+
+    form.addEventListener("submit", onSubmit);
+    cancelBtn.addEventListener("click", onCancelClick);
+    inputEl.addEventListener("input", onInput);
+    dialog.addEventListener("close", onClose);
+
+    if (!dialog.open) dialog.showModal();
+    inputEl.focus();
+    if (opts.selectStem) {
+      const dotIdx = inputEl.value.lastIndexOf(".");
+      if (dotIdx > 0) {
+        inputEl.setSelectionRange(0, dotIdx);
+      } else {
+        inputEl.select();
+      }
+    } else {
+      inputEl.select();
+    }
+  });
+}
+
 async function promptNewFileIn(dirPath: string) {
-  const name = window.prompt("New file name:", "notebook.ppy")?.trim();
+  const name = await openTextPromptDialog({
+    title: "New File",
+    label: "File name:",
+    defaultValue: "notebook.ppy",
+    confirmLabel: "Create",
+    selectStem: true,
+    validate: validateEntryName,
+  });
   if (!name) return;
   const fullPath = `${dirPath.replace(/\/+$/, "")}/${name}`;
   const initialContent = isCsvPath(name)
@@ -3072,7 +3164,13 @@ async function promptNewFileIn(dirPath: string) {
 }
 
 async function promptNewFolderIn(dirPath: string) {
-  const name = window.prompt("New folder name:", "new-folder")?.trim();
+  const name = await openTextPromptDialog({
+    title: "New Folder",
+    label: "Folder name:",
+    defaultValue: "new-folder",
+    confirmLabel: "Create",
+    validate: validateEntryName,
+  });
   if (!name) return;
   const fullPath = `${dirPath.replace(/\/+$/, "")}/${name}`;
   try {
@@ -3086,16 +3184,35 @@ async function promptNewFolderIn(dirPath: string) {
 }
 
 async function promptRenameEntry(entry: backend.DirEntryItem) {
-  const newName = window.prompt("Rename to:", entry.name)?.trim();
+  const newName = await openTextPromptDialog({
+    title: entry.is_dir ? "Rename Folder" : "Rename File",
+    label: "New name:",
+    defaultValue: entry.name,
+    confirmLabel: "Rename",
+    selectStem: !entry.is_dir,
+    validate: validateEntryName,
+  });
   if (!newName || newName === entry.name) return;
-  const parentDir = entry.path.replace(/[\\/][^\\/]+$/, "");
-  const newPath = `${parentDir}/${newName}`;
+  const sepMatch = entry.path.match(/([\\/])[^\\/]+$/);
+  const sep = sepMatch ? sepMatch[1] : "/";
+  const parentDir = sepMatch ? entry.path.slice(0, entry.path.length - sepMatch[0].length) : "";
+  const newPath = parentDir ? `${parentDir}${sep}${newName}` : newName;
   try {
     await backend.renamePath(entry.path, newPath);
+    const oldPrefix = `${entry.path}${sep}`;
     for (const t of tabs) {
-      if (t.path === entry.path) t.path = newPath;
+      if (t.path === entry.path) {
+        t.path = newPath;
+      } else if (entry.is_dir && t.path?.startsWith(oldPrefix)) {
+        t.path = `${newPath}${sep}${t.path.slice(oldPrefix.length)}`;
+      }
     }
-    if (currentPath === entry.path) currentPath = newPath;
+    if (currentPath === entry.path) {
+      currentPath = newPath;
+    } else if (entry.is_dir && currentPath?.startsWith(oldPrefix)) {
+      currentPath = `${newPath}${sep}${currentPath.slice(oldPrefix.length)}`;
+    }
+    renderTabsBar();
     updateTitle();
     await refreshFileTree();
     setStatus(`Renamed to ${newName}`);
@@ -3846,6 +3963,9 @@ function setDrawerTab(tab: DrawerTab) {
   tabDrawerWarningsEl.classList.toggle("active", isWarn);
   tabDrawerWarningsEl.setAttribute("aria-selected", String(isWarn));
   drawerPaneWarningsEl.hidden = !isWarn;
+  if (isWarn) {
+    renderSessionExports();
+  }
 
   tabDrawerConstantsEl.classList.toggle("active", isConst);
   tabDrawerConstantsEl.setAttribute("aria-selected", String(isConst));
@@ -3955,8 +4075,10 @@ function renderNotebookWarnings(warnings: NotebookWarning[]) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "warn-loc-link";
-      btn.textContent = `Cell ${loc.cellIndex}:${loc.line}`;
-      btn.title = `Jump to Cell ${loc.cellIndex}, line ${loc.line}`;
+      const cell = cells[loc.cellIndex - 1];
+      const { text, title } = formatWarningLocationLabel(loc.cellIndex, loc.line, cell?.title);
+      btn.textContent = text;
+      btn.title = title;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         jumpToCellLine(loc.cellIndex, loc.line);
@@ -4722,6 +4844,9 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   titleInput.addEventListener("input", () => {
     state.title = titleInput.value;
     if (state.collapseMode !== "expanded") updateCellCollapseUI(state);
+    if (!variablesDrawerEl.hidden && activeDrawerTab === "warnings") {
+      renderSessionExports();
+    }
     markDirty();
   });
 

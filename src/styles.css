@@ -2017,7 +2017,8 @@ dialog::backdrop {
 #ipynb-dialog[open],
 #export-html-dialog[open],
 #publish-cloud-dialog[open],
-#var-desc-dialog[open] {
+#var-desc-dialog[open],
+#text-prompt-dialog[open] {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border-subtle);
@@ -2031,7 +2032,8 @@ dialog::backdrop {
 #ipynb-dialog h2,
 #export-html-dialog h2,
 #publish-cloud-dialog h2,
-#var-desc-dialog h2 {
+#var-desc-dialog h2,
+#text-prompt-dialog h2 {
   margin: 0 0 10px;
   font-size: 16px;
   color: #ffffff;

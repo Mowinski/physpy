@@ -868,6 +868,23 @@
       </form>
     </dialog>
 
+    <dialog id="text-prompt-dialog" closedby="any" class="export-html-modal" aria-labelledby="text-prompt-title" style="max-width: 440px;">
+      <form id="text-prompt-form" method="dialog">
+        <h2 id="text-prompt-title">Input</h2>
+        <div class="dialog-custom-row">
+          <label id="text-prompt-label" for="text-prompt-input">Name:</label>
+          <div class="dialog-input-group">
+            <input id="text-prompt-input" type="text" autocomplete="off" spellcheck="false" autofocus />
+          </div>
+        </div>
+        <p id="text-prompt-error" class="dialog-hint" style="color: #f87171; min-height: 1.2em; margin-top: 4px;"></p>
+        <div class="dialog-footer">
+          <button type="button" id="btn-cancel-text-prompt">Cancel</button>
+          <button type="submit" id="btn-confirm-text-prompt" value="confirm" class="primary">OK</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="plot-lightbox-dialog" class="plot-lightbox-modal">
       <div class="plot-lightbox-toolbar">
         <span id="plot-lightbox-title" class="plot-lightbox-title">Plot Inspector</span>
