@@ -3975,7 +3975,7 @@ function setDrawerTab(tab: DrawerTab) {
   tabDrawerWarningsEl.classList.toggle("active", isWarn);
   tabDrawerWarningsEl.setAttribute("aria-selected", String(isWarn));
   drawerPaneWarningsEl.hidden = !isWarn;
-  if (isWarn) {
+  if (isVars || isWarn) {
     renderSessionExports();
   }
 
@@ -4296,10 +4296,20 @@ function renderSessionExports(allExports?: Record<string, string>) {
 
       const tdCells = document.createElement("td");
       tdCells.className = "var-cells";
-      tdCells.textContent =
-        item.occurrences.length > 0
-          ? item.occurrences.map((o) => `Cell ${o.cellIndex}:${o.line}`).join(", ")
-          : "session";
+      if (item.occurrences.length > 0) {
+        const formatted = item.occurrences.map((o) =>
+          formatWarningLocationLabel(o.cellIndex, o.line, cells[o.cellIndex - 1]?.title),
+        );
+        tdCells.textContent = formatted.map((f) => f.text).join(", ");
+        const fullLocations = item.occurrences
+          .map((o) => `${cells[o.cellIndex - 1]?.title?.trim() || `Cell ${o.cellIndex}`}:${o.line}`)
+          .join(", ");
+        if (fullLocations !== tdCells.textContent) {
+          tdCells.title = fullLocations;
+        }
+      } else {
+        tdCells.textContent = "session";
+      }
 
       const tdVal = document.createElement("td");
       tdVal.className = "var-value";
@@ -4856,7 +4866,7 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   titleInput.addEventListener("input", () => {
     state.title = titleInput.value;
     if (state.collapseMode !== "expanded") updateCellCollapseUI(state);
-    if (!variablesDrawerEl.hidden && activeDrawerTab === "warnings") {
+    if (!variablesDrawerEl.hidden && (activeDrawerTab === "variables" || activeDrawerTab === "warnings")) {
       renderSessionExports();
     }
     markDirty();
