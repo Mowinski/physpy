@@ -4041,6 +4041,26 @@ function jumpToCellLine(cellIndex: number, line: number) {
   }
 }
 
+function appendLocationButtons(
+  container: HTMLElement,
+  locations: Array<{ cellIndex: number; line: number }>,
+): void {
+  for (const loc of locations) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "warn-loc-link";
+    const cell = cells[loc.cellIndex - 1];
+    const { text, title } = formatWarningLocationLabel(loc.cellIndex, loc.line, cell?.title);
+    btn.textContent = text;
+    btn.title = title;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      jumpToCellLine(loc.cellIndex, loc.line);
+    });
+    container.append(btn);
+  }
+}
+
 function renderNotebookWarnings(warnings: NotebookWarning[]) {
   warningsTbodyEl.innerHTML = "";
   const count = warnings.length;
@@ -4083,20 +4103,7 @@ function renderNotebookWarnings(warnings: NotebookWarning[]) {
 
     const tdLoc = document.createElement("td");
     tdLoc.className = "warn-loc-cell";
-    for (const loc of warn.locations) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "warn-loc-link";
-      const cell = cells[loc.cellIndex - 1];
-      const { text, title } = formatWarningLocationLabel(loc.cellIndex, loc.line, cell?.title);
-      btn.textContent = text;
-      btn.title = title;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        jumpToCellLine(loc.cellIndex, loc.line);
-      });
-      tdLoc.append(btn);
-    }
+    appendLocationButtons(tdLoc, warn.locations);
 
     tr.append(tdType, tdSymbol, tdMsg, tdLoc);
     warningsTbodyEl.append(tr);
@@ -4297,16 +4304,7 @@ function renderSessionExports(allExports?: Record<string, string>) {
       const tdCells = document.createElement("td");
       tdCells.className = "var-cells";
       if (item.occurrences.length > 0) {
-        const formatted = item.occurrences.map((o) =>
-          formatWarningLocationLabel(o.cellIndex, o.line, cells[o.cellIndex - 1]?.title),
-        );
-        tdCells.textContent = formatted.map((f) => f.text).join(", ");
-        const fullLocations = item.occurrences
-          .map((o) => `${cells[o.cellIndex - 1]?.title?.trim() || `Cell ${o.cellIndex}`}:${o.line}`)
-          .join(", ");
-        if (fullLocations !== tdCells.textContent) {
-          tdCells.title = fullLocations;
-        }
+        appendLocationButtons(tdCells, item.occurrences);
       } else {
         tdCells.textContent = "session";
       }
