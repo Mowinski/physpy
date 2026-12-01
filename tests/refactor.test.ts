@@ -113,4 +113,18 @@ describe("refactor", () => {
       expect.arrayContaining(["np", "sys", "sqrt", "PI", "\\rho_0", "a", "b", "my_fn", "MyModel"]),
     );
   });
+
+  it("handles mixed plain+symbol identifiers like u_\\delta1 for hover, definition, and exports", () => {
+    const src = [
+      "export const u_\\delta1 = 0.01",
+      "res = u_\\delta1 * 2",
+    ].join("\n");
+    const callIdx = src.lastIndexOf("u_\\delta1");
+    expect(findVariableAtOffset(src, callIdx)).toBe("u_\\delta1");
+    expect(findVariableAtOffset(src, callIdx + 4)).toBe("u_\\delta1");
+    expect(findVariableOccurrences(src, "u_\\delta1")).toHaveLength(2);
+    expect(findVariableDefinition(src, "u_\\delta1")).not.toBeNull();
+    expect(getExportedNamesInCell(src).has("u_\\delta1")).toBe(true);
+    expect(validateVariableName("u_\\delta1")).toEqual({ ok: true, name: "u_\\delta1" });
+  });
 });

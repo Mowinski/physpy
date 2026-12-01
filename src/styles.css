@@ -2017,7 +2017,9 @@ dialog::backdrop {
 #ipynb-dialog[open],
 #export-html-dialog[open],
 #publish-cloud-dialog[open],
-#var-desc-dialog[open] {
+#var-desc-dialog[open],
+#text-prompt-dialog[open],
+#confirm-dialog[open] {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border-subtle);
@@ -2031,7 +2033,9 @@ dialog::backdrop {
 #ipynb-dialog h2,
 #export-html-dialog h2,
 #publish-cloud-dialog h2,
-#var-desc-dialog h2 {
+#var-desc-dialog h2,
+#text-prompt-dialog h2,
+#confirm-dialog h2 {
   margin: 0 0 10px;
   font-size: 16px;
   color: #ffffff;
@@ -2401,9 +2405,48 @@ dialog::backdrop {
 
 /* Settings Tab View (#settings-view) */
 #notebook[hidden],
+#empty-workspace[hidden],
 #settings-view[hidden],
 #csv-view[hidden] {
   display: none;
+}
+
+#empty-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--muted);
+  user-select: none;
+}
+
+.empty-workspace-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.empty-workspace-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+  opacity: 0.7;
+}
+
+.empty-workspace-hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.empty-workspace-actions {
+  display: flex;
+  gap: 8px;
 }
 
 #settings-view {

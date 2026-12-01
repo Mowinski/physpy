@@ -57,7 +57,8 @@ const ACCENT_CALL_SOURCE = `\\\\(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z
 const TAIL_SOURCE = `(?:_${ACCENT_CALL_SOURCE}|[A-Za-z0-9]|_(?!\\\\))*`;
 const LATEX_IDENT_SOURCE = `\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${TAIL_SOURCE}`;
 const LATEX_IDENT_RE = new RegExp(`^${LATEX_IDENT_SOURCE}`);
-const PLAIN_IDENT_RE = /^[A-Za-z_]\w*/;
+const PLAIN_IDENT_SOURCE = `[A-Za-z_]\\w*(?:${LATEX_IDENT_SOURCE}\\w*)*`;
+const PLAIN_IDENT_RE = new RegExp(`^${PLAIN_IDENT_SOURCE}`);
 const NUMBER_RE = /^(?:\d+(?:_\d+)*(?:\.\d*(?:_\d+)*)?|\.\d+(?:_\d+)*)(?:[eE][+-]?\d+(?:_\d+)*)?/;
 
 function isWordChar(ch: string | undefined): boolean {
@@ -308,7 +309,7 @@ export function validateVariableName(name: string): { ok: true; name: string } |
   if (!trimmed) {
     return { ok: false, reason: "Nazwa zmiennej nie może być pusta." };
   }
-  if (!new RegExp(`^(?:${LATEX_IDENT_SOURCE}|[A-Za-z_]\\w*)$`).test(trimmed)) {
+  if (!new RegExp(`^(?:${LATEX_IDENT_SOURCE}|${PLAIN_IDENT_SOURCE})$`).test(trimmed)) {
     return {
       ok: false,
       reason: "Niepoprawna nazwa zmiennej (dozwolone litery, cyfry, _, lub symbol \\nazwa).",
@@ -373,7 +374,7 @@ export function getExportedNamesInCell(src: string): Set<string> {
       if (!rest) continue;
 
       // `export def name(...)` or `export class name...`
-      const mDef = /^(?:def|class)[ \t]+(\\[A-Za-z]+\w*|[A-Za-z_]\w*)/.exec(rest);
+      const mDef = new RegExp(`^(?:def|class)[ \\t]+(${LATEX_IDENT_SOURCE}|${PLAIN_IDENT_SOURCE})`).exec(rest);
       if (mDef) {
         exported.add(mDef[1]);
         continue;
@@ -411,7 +412,7 @@ export function getExportedNamesInCell(src: string): Set<string> {
       const lhs = eqIdx === -1 ? rest : rest.slice(0, eqIdx);
       for (const item of lhs.split(",")) {
         const clean = item.trim();
-        const mIdent = /^(\\[A-Za-z]+\w*|[A-Za-z_]\w*)$/.exec(clean);
+        const mIdent = new RegExp(`^(${LATEX_IDENT_SOURCE}|${PLAIN_IDENT_SOURCE})$`).exec(clean);
         if (mIdent) exported.add(mIdent[1]);
       }
     }

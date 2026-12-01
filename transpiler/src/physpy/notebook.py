@@ -223,6 +223,21 @@ class NotebookSession:
     def consts(self) -> set[str]:
         return set(self.const_owners)
 
+    def consts_for_cell(self, filename: str) -> tuple[set[str], set[str]]:
+        if filename == "<cell>":
+            other_consts = set(self.const_owners)
+            redeclarable = {name for name, owner in self.const_owners.items() if owner == filename}
+            return other_consts, redeclarable
+        other_consts = {name for name, owner in self.const_owners.items() if owner != filename}
+        return other_consts, set()
+
+    def commit_cell_consts(self, filename: str, cell_consts: set[str], clear_stale: bool) -> None:
+        if clear_stale and filename != "<cell>":
+            for stale in [k for k, owner in self.const_owners.items() if owner == filename and k not in cell_consts]:
+                del self.const_owners[stale]
+        for cname in cell_consts:
+            self.const_owners[cname] = filename
+
     def reset(self) -> None:
         self.exports.clear()
         self.const_owners.clear()
@@ -243,12 +258,7 @@ class NotebookSession:
         err_buf = io.StringIO()
 
         try:
-            if filename == "<cell>":
-                other_consts = set(self.const_owners)
-                redeclarable = {name for name, owner in self.const_owners.items() if owner == filename}
-            else:
-                other_consts = {name for name, owner in self.const_owners.items() if owner != filename}
-                redeclarable = set()
+            other_consts, redeclarable = self.consts_for_cell(filename)
             tree = to_ast(
                 source,
                 filename,
@@ -432,11 +442,7 @@ class NotebookSession:
 
         # Commit exports and consts from this cell into the session
         self.exports.update(cell_exports)
-        if exit_code == 0:
-            for stale in [k for k, owner in self.const_owners.items() if owner == filename and k not in cell_consts]:
-                del self.const_owners[stale]
-        for cname in cell_consts:
-            self.const_owners[cname] = filename
+        self.commit_cell_consts(filename, cell_consts, clear_stale=(exit_code == 0))
         return CellResult(
             stdout=out_buf.getvalue(),
             stderr=err_buf.getvalue(),

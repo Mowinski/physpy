@@ -353,3 +353,32 @@ def test_worker_debug_start_rpc(monkeypatch: pytest.MonkeyPatch) -> None:
     assert final_events[0]["event"] == "finished"
     assert final_events[0]["result"]["exported"] == {"c": "30"}
 
+
+def test_debug_cell_allows_redeclaring_own_consts() -> None:
+    """Re-debugging a cell that already exported a `const` should succeed like run_cell."""
+    session = NotebookSession()
+    src = "export const g_loc = 9.81\nres = g_loc * 2\n"
+    filename = "test.ppy#cell-3"
+
+    first = session.run_cell(src, filename=filename)
+    assert first.code == 0
+
+    cmds = iter([{"action": "continue"}])
+    events: list[dict[str, object]] = []
+    dbg = debug_cell(session, src, filename, 3, events.append, lambda: next(cmds))
+    assert dbg.code == 0
+    assert dbg.stderr == ""
+    assert dbg.exported == {"g_loc": "9.81"}
+
+    # Constant from another cell must still be rejected
+    other = debug_cell(
+        session,
+        "export const g_loc = 10.0\n",
+        "test.ppy#cell-4",
+        4,
+        events.append,
+        lambda: {"action": "continue"},
+    )
+    assert other.code == 2
+    assert "cannot reassign constant 'g_loc'" in other.stderr
+

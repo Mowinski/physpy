@@ -204,6 +204,7 @@ export interface AppConfig {
   matrix_font_size?: number;
   line_numbers: boolean;
   format_on_save?: boolean;
+  trim_trailing_whitespace?: boolean;
   hide_unsupported_files?: boolean;
   indent_type?: "spaces" | "tab" | string;
   tab_size?: number;

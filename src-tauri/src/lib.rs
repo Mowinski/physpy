@@ -282,6 +282,8 @@ pub struct AppConfig {
     pub line_numbers: bool,
     #[serde(default = "default_true")]
     pub format_on_save: bool,
+    #[serde(default = "default_true")]
+    pub trim_trailing_whitespace: bool,
     #[serde(default)]
     pub hide_unsupported_files: bool,
     #[serde(default = "default_indent_type")]
@@ -1082,6 +1084,7 @@ line_numbers: true
 
 # 3. Format code cells on save (true / false)
 format_on_save: true
+trim_trailing_whitespace: true
 
 # 4. Indentation: spaces | tab, and spaces per Tab (tab_size)
 indent_type: spaces
@@ -1252,6 +1255,14 @@ fn apply_yaml_config_str(yaml_src: &str, base_dir: Option<&Path>, cfg: &mut AppC
                     cfg.format_on_save = b;
                 }
             }
+            "trim_trailing_whitespace"
+            | "trimTrailingWhitespace"
+            | "editor.trimTrailingWhitespace"
+            | "files.trimTrailingWhitespace" => {
+                if let Some(b) = parse_yaml_bool(&scalar) {
+                    cfg.trim_trailing_whitespace = b;
+                }
+            }
             "hide_unsupported_files" | "hideUnsupportedFiles" => {
                 if let Some(b) = parse_yaml_bool(&scalar) {
                     cfg.hide_unsupported_files = b;
@@ -1376,6 +1387,7 @@ fn resolve_hierarchical_config(workspace_dir: Option<String>) -> AppConfig {
         matrix_font_size: 135.0,
         line_numbers: true,
         format_on_save: true,
+        trim_trailing_whitespace: true,
         hide_unsupported_files: false,
         indent_type: "spaces".to_string(),
         tab_size: 4,
@@ -1532,6 +1544,7 @@ fn read_config_scope(
             matrix_font_size: 135.0,
             line_numbers: true,
             format_on_save: true,
+            trim_trailing_whitespace: true,
             hide_unsupported_files: false,
             indent_type: "spaces".to_string(),
             tab_size: 4,
@@ -3742,6 +3755,7 @@ mod tests {
             matrix_font_size: 135.0,
             line_numbers: true,
             format_on_save: true,
+            trim_trailing_whitespace: true,
             hide_unsupported_files: false,
             indent_type: "spaces".to_string(),
             tab_size: 4,
