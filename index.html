@@ -895,6 +895,17 @@
       </form>
     </dialog>
 
+    <dialog id="confirm-dialog" closedby="any" class="export-html-modal" aria-labelledby="confirm-dialog-title" style="max-width: 440px;">
+      <form id="confirm-dialog-form" method="dialog">
+        <h2 id="confirm-dialog-title">Confirm</h2>
+        <p id="confirm-dialog-message" class="dialog-hint"></p>
+        <div class="dialog-footer">
+          <button type="submit" id="btn-confirm-cancel" value="cancel" autofocus>Cancel</button>
+          <button type="submit" id="btn-confirm-ok" value="confirm" class="primary">OK</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="plot-lightbox-dialog" class="plot-lightbox-modal">
       <div class="plot-lightbox-toolbar">
         <span id="plot-lightbox-title" class="plot-lightbox-title">Plot Inspector</span>

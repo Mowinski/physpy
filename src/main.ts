@@ -3149,6 +3149,40 @@ function openTextPromptDialog(opts: {
   });
 }
 
+function openConfirmDialog(opts: {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+}): Promise<boolean> {
+  const dialog = document.getElementById("confirm-dialog") as HTMLDialogElement | null;
+  const titleEl = document.getElementById("confirm-dialog-title") as HTMLHeadingElement | null;
+  const msgEl = document.getElementById("confirm-dialog-message") as HTMLParagraphElement | null;
+  const cancelBtn = document.getElementById("btn-confirm-cancel") as HTMLButtonElement | null;
+  const okBtn = document.getElementById("btn-confirm-ok") as HTMLButtonElement | null;
+
+  if (!dialog || !titleEl || !msgEl || !cancelBtn || !okBtn) {
+    return Promise.resolve(false);
+  }
+
+  titleEl.textContent = opts.title;
+  msgEl.textContent = opts.message;
+  cancelBtn.textContent = opts.cancelLabel ?? "Cancel";
+  okBtn.textContent = opts.confirmLabel ?? "OK";
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dialog.removeEventListener("close", onClose);
+      const confirmed = dialog.returnValue === "confirm";
+      dialog.returnValue = "";
+      resolve(confirmed);
+    };
+    dialog.addEventListener("close", onClose);
+    if (!dialog.open) dialog.showModal();
+  });
+}
+
 async function promptNewFileIn(dirPath: string) {
   const name = await openTextPromptDialog({
     title: "New File",
@@ -3496,6 +3530,21 @@ function clearRecentFolders(): void {
 }
 
 async function openWorkspaceFolder(folderPath: string): Promise<void> {
+  if (tabs.length > 0 && folderPath !== rootDir) {
+    const folderName = folderPath.split(/[\\/]/).filter(Boolean).pop() ?? folderPath;
+    const hasDirty = tabs.some((t) => t.dirty);
+    const shouldCloseTabs = await openConfirmDialog({
+      title: "Open Folder",
+      message: hasDirty
+        ? `Close currently open tabs before opening "${folderName}"? Unsaved changes will be lost.`
+        : `Close currently open tabs before opening "${folderName}"?`,
+      confirmLabel: "Close Tabs",
+      cancelLabel: "Keep Tabs",
+    });
+    if (shouldCloseTabs) {
+      closeTabsWhere(() => true);
+    }
+  }
   rootDir = folderPath;
   expandedDirs.clear();
   sidebarEl.hidden = false;
