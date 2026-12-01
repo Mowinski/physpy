@@ -319,6 +319,7 @@ const cfgFontSizeInput = $<HTMLInputElement>("cfg-font-size");
 const cfgMatrixFontSizeInput = $<HTMLInputElement>("cfg-matrix-font-size");
 const cfgLineNumbersInput = $<HTMLInputElement>("cfg-line-numbers");
 const cfgFormatOnSaveInput = $<HTMLInputElement>("cfg-format-on-save");
+const cfgTrimTrailingWhitespaceInput = $<HTMLInputElement>("cfg-trim-trailing-whitespace");
 const cfgHideUnsupportedFilesInput = $<HTMLInputElement>("cfg-hide-unsupported-files");
 const cfgIndentTypeSelect = $<HTMLSelectElement>("cfg-indent-type");
 const cfgTabSizeInput = $<HTMLInputElement>("cfg-tab-size");
@@ -1521,6 +1522,7 @@ function buildYamlFromSettingsForm(): string {
   const matrixSize = Number(cfgMatrixFontSizeInput.value) || 135;
   const lineNums = cfgLineNumbersInput.checked;
   const formatOnSave = cfgFormatOnSaveInput.checked;
+  const trimTrailingWhitespace = cfgTrimTrailingWhitespaceInput.checked;
   const hideUnsupported = cfgHideUnsupportedFilesInput.checked;
   const indentType = cfgIndentTypeSelect.value === "tab" ? "tab" : "spaces";
   const tabSize = Math.max(1, Math.min(16, Math.round(Number(cfgTabSizeInput.value) || 4)));
@@ -1548,6 +1550,7 @@ function buildYamlFromSettingsForm(): string {
     "",
     "# 3. Format code cells on save (true / false)",
     `format_on_save: ${formatOnSave}`,
+    `trim_trailing_whitespace: ${trimTrailingWhitespace}`,
     "",
     "# 3b. Hide unsupported file types from file explorer (true / false)",
     `hide_unsupported_files: ${hideUnsupported}`,
@@ -1713,6 +1716,13 @@ function syncSettingsFormFromYamlText(yamlText: string) {
       cfgLineNumbersInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "format_on_save" || key === "formatOnSave" || key === "linter_on_save") {
       cfgFormatOnSaveInput.checked = /^(true|yes|on|1)$/i.test(val);
+    } else if (
+      key === "trim_trailing_whitespace" ||
+      key === "trimTrailingWhitespace" ||
+      key === "editor.trimTrailingWhitespace" ||
+      key === "files.trimTrailingWhitespace"
+    ) {
+      cfgTrimTrailingWhitespaceInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "hide_unsupported_files" || key === "hideUnsupportedFiles") {
       cfgHideUnsupportedFilesInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "indent_type" || key === "indentType" || key === "tab_mode" || key === "tabMode") {
@@ -1814,6 +1824,7 @@ async function loadSettingsScope(scope: "global" | "workspace") {
     cfgMatrixFontSizeInput.value = String(data.parsed.matrix_font_size || 135);
     cfgLineNumbersInput.checked = data.parsed.line_numbers;
     cfgFormatOnSaveInput.checked = data.parsed.format_on_save !== false;
+    cfgTrimTrailingWhitespaceInput.checked = data.parsed.trim_trailing_whitespace !== false;
     cfgHideUnsupportedFilesInput.checked = Boolean(data.parsed.hide_unsupported_files);
     cfgIndentTypeSelect.value = data.parsed.indent_type === "tab" ? "tab" : "spaces";
     cfgTabSizeInput.value = String(data.parsed.tab_size || 4);
@@ -7324,6 +7335,25 @@ async function formatNotebookCells(): Promise<boolean> {
   }
 }
 
+function trimTrailingWhitespaceInNotebookCells(): boolean {
+  let changed = false;
+  for (const cell of cells) {
+    if (cell.kind !== "code" && cell.kind !== "markdown" && cell.kind !== "deps") continue;
+    const oldText = cell.view.state.doc.toString();
+    const trimmed = oldText.replace(/[ \t]+$/gm, "");
+    if (trimmed !== oldText) {
+      cell.view.dispatch({
+        changes: { from: 0, to: oldText.length, insert: trimmed },
+      });
+      changed = true;
+    }
+  }
+  if (changed) {
+    markDirty();
+  }
+  return changed;
+}
+
 async function saveFile(): Promise<boolean> {
   if (!requireTauri()) return true;
   if (activeTab()?.kind === "settings") {
@@ -7339,8 +7369,18 @@ async function saveFile(): Promise<boolean> {
     if (shouldFormat) {
       await formatNotebookCells();
     }
+    const shouldTrimTrailing = currentConfig ? currentConfig.trim_trailing_whitespace !== false : true;
+    if (shouldTrimTrailing) {
+      trimTrailingWhitespaceInNotebookCells();
+    }
   }
-  const serialized = getActiveTabSerializedContent();
+  let serialized = getActiveTabSerializedContent();
+  if (cur.kind === "latex") {
+    const shouldTrimTrailing = currentConfig ? currentConfig.trim_trailing_whitespace !== false : true;
+    if (shouldTrimTrailing) {
+      serialized = serialized.replace(/[ \t]+$/gm, "");
+    }
+  }
   const path = await backend.saveFile(serialized, currentPath);
   if (path) {
     currentPath = path;
