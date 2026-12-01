@@ -72,3 +72,19 @@ def test_format_physical_constants():
     code = "v=2*\\const{g}*h\n"
     formatted = format_physpy_code(code)
     assert formatted.strip() == "v = 2 * \\const{g} * h"
+
+
+def test_format_fallback_without_black(monkeypatch):
+    import physpy.formatter as fmt_mod
+
+    monkeypatch.setattr(fmt_mod, "_HAS_BLACK", False)
+    src = "def f(x,y=1):\n    return D_e*(np.exp(-2*β*(r-r_e)))\n"
+    res = format_physpy_code(src)
+    assert "def f(x, y=1):" in res
+    assert "return D_e * (np.exp(-2 * β * (r - r_e)))" in res
+
+    exp_src = "export energies=np.linspace(\\V_0/4,4*\\V_0,1000)\n"
+    assert format_physpy_code(exp_src) == "export energies = np.linspace(\\V_0 / 4, 4 * \\V_0, 1000)\n"
+
+    broken = "def incomplete(r:\n    broken * * *"
+    assert format_physpy_code(broken) == broken

@@ -37,6 +37,7 @@ import {
   updateVariableDescriptionInSource,
 } from "./variableDescriptions";
 import { toRelativePath } from "./pathUtils";
+import { formatWarningLocationLabel } from "./warningUtils";
 import {
   type AiChatContextFile,
   type AttachedFileDescriptor,
@@ -233,6 +234,7 @@ const expandedDirs = new Set<string>();
 let activeSettingsScope: "global" | "workspace" = "global";
 
 const notebookEl = $<HTMLDivElement>("notebook");
+const emptyWorkspaceEl = $<HTMLDivElement>("empty-workspace");
 const settingsViewEl = $<HTMLDivElement>("settings-view");
 const csvViewEl = $<HTMLDivElement>("csv-view");
 const latexViewEl = $<HTMLDivElement>("latex-view");
@@ -317,6 +319,7 @@ const cfgFontSizeInput = $<HTMLInputElement>("cfg-font-size");
 const cfgMatrixFontSizeInput = $<HTMLInputElement>("cfg-matrix-font-size");
 const cfgLineNumbersInput = $<HTMLInputElement>("cfg-line-numbers");
 const cfgFormatOnSaveInput = $<HTMLInputElement>("cfg-format-on-save");
+const cfgTrimTrailingWhitespaceInput = $<HTMLInputElement>("cfg-trim-trailing-whitespace");
 const cfgHideUnsupportedFilesInput = $<HTMLInputElement>("cfg-hide-unsupported-files");
 const cfgIndentTypeSelect = $<HTMLSelectElement>("cfg-indent-type");
 const cfgTabSizeInput = $<HTMLInputElement>("cfg-tab-size");
@@ -532,8 +535,8 @@ function updateTitle() {
     tab.path = currentPath;
     tab.dirty = dirty;
   }
-  const name = tab ? tabDisplayName(tab) : (currentPath?.split(/[\\/]/).pop() ?? "untitled.ppy");
-  document.title = `${tab?.dirty ? "● " : ""}${name} — PhysPy`;
+  const name = tab ? tabDisplayName(tab) : currentPath?.split(/[\\/]/).pop();
+  document.title = name ? `${tab?.dirty ? "● " : ""}${name} — PhysPy` : "PhysPy";
   renderTabsBar();
   highlightActiveFileInTree();
 }
@@ -994,6 +997,7 @@ function switchToTab(tabId: number) {
     saveActiveTabSnapshot();
   }
   activeTabId = target.id;
+  emptyWorkspaceEl.hidden = true;
   if (target.kind === "settings") {
     notebookEl.hidden = true;
     csvViewEl.hidden = true;
@@ -1128,28 +1132,38 @@ function switchToTab(tabId: number) {
   saveSessionState();
 }
 
+function showEmptyWorkspace() {
+  clearTimeout(autoSaveTimer);
+  activeTabId = 0;
+  currentPath = null;
+  dirty = false;
+  clearNotebookCells();
+  notebookEl.hidden = true;
+  settingsViewEl.hidden = true;
+  csvViewEl.hidden = true;
+  latexViewEl.hidden = true;
+  imageViewEl.hidden = true;
+  pdfViewEl.hidden = true;
+  emptyWorkspaceEl.hidden = false;
+  updateCollapseToolbarButtons();
+  renderSessionExports();
+  updateTitle();
+  renderOutline();
+  saveSessionState();
+}
+
 function closeTab(tabId: number) {
   const idx = tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
   if (tabId === activeTabId && tabs[idx]?.kind === "pdf") {
     pdfViewer?.saveCurrentPosition();
   }
-  if (tabs.length === 1) {
-    // Keep one clean untitled tab open
-    tabs[0].kind = "notebook";
-    tabs[0].path = null;
-    tabs[0].untitledName = `untitled-${untitledCounter++}.ppy`;
-    tabs[0].content = "# %% Cell 1\n";
-    tabs[0].dirty = false;
-    tabs[0].collapsedCells = undefined;
-    tabs[0].savedOutputs = undefined;
-    activeTabId = 0;
-    switchToTab(tabs[0].id);
-    saveSessionState();
-    return;
-  }
   const wasActive = tabId === activeTabId;
   tabs.splice(idx, 1);
+  if (tabs.length === 0) {
+    showEmptyWorkspace();
+    return;
+  }
   if (wasActive) {
     const nextIdx = Math.min(idx, tabs.length - 1);
     activeTabId = 0;
@@ -1165,7 +1179,7 @@ function closeTabsWhere(predicate: (t: TabDoc, idx: number) => boolean) {
   const remaining = tabs.filter((t, i) => !predicate(t, i));
   if (remaining.length === 0) {
     tabs.length = 0;
-    createNewTab({ path: null, content: "# %% Cell 1\n" });
+    showEmptyWorkspace();
     return;
   }
   tabs.length = 0;
@@ -1508,6 +1522,7 @@ function buildYamlFromSettingsForm(): string {
   const matrixSize = Number(cfgMatrixFontSizeInput.value) || 135;
   const lineNums = cfgLineNumbersInput.checked;
   const formatOnSave = cfgFormatOnSaveInput.checked;
+  const trimTrailingWhitespace = cfgTrimTrailingWhitespaceInput.checked;
   const hideUnsupported = cfgHideUnsupportedFilesInput.checked;
   const indentType = cfgIndentTypeSelect.value === "tab" ? "tab" : "spaces";
   const tabSize = Math.max(1, Math.min(16, Math.round(Number(cfgTabSizeInput.value) || 4)));
@@ -1535,6 +1550,7 @@ function buildYamlFromSettingsForm(): string {
     "",
     "# 3. Format code cells on save (true / false)",
     `format_on_save: ${formatOnSave}`,
+    `trim_trailing_whitespace: ${trimTrailingWhitespace}`,
     "",
     "# 3b. Hide unsupported file types from file explorer (true / false)",
     `hide_unsupported_files: ${hideUnsupported}`,
@@ -1700,6 +1716,13 @@ function syncSettingsFormFromYamlText(yamlText: string) {
       cfgLineNumbersInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "format_on_save" || key === "formatOnSave" || key === "linter_on_save") {
       cfgFormatOnSaveInput.checked = /^(true|yes|on|1)$/i.test(val);
+    } else if (
+      key === "trim_trailing_whitespace" ||
+      key === "trimTrailingWhitespace" ||
+      key === "editor.trimTrailingWhitespace" ||
+      key === "files.trimTrailingWhitespace"
+    ) {
+      cfgTrimTrailingWhitespaceInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "hide_unsupported_files" || key === "hideUnsupportedFiles") {
       cfgHideUnsupportedFilesInput.checked = /^(true|yes|on|1)$/i.test(val);
     } else if (key === "indent_type" || key === "indentType" || key === "tab_mode" || key === "tabMode") {
@@ -1801,6 +1824,7 @@ async function loadSettingsScope(scope: "global" | "workspace") {
     cfgMatrixFontSizeInput.value = String(data.parsed.matrix_font_size || 135);
     cfgLineNumbersInput.checked = data.parsed.line_numbers;
     cfgFormatOnSaveInput.checked = data.parsed.format_on_save !== false;
+    cfgTrimTrailingWhitespaceInput.checked = data.parsed.trim_trailing_whitespace !== false;
     cfgHideUnsupportedFilesInput.checked = Boolean(data.parsed.hide_unsupported_files);
     cfgIndentTypeSelect.value = data.parsed.indent_type === "tab" ? "tab" : "spaces";
     cfgTabSizeInput.value = String(data.parsed.tab_size || 4);
@@ -3052,8 +3076,133 @@ function fileIcon(name: string): string {
   return "❓";
 }
 
+function validateEntryName(value: string): string | null {
+  if (!value) return "Name cannot be empty.";
+  if (value === "." || value === "..") return "Invalid name.";
+  if (/[\\/]/.test(value)) return "Name cannot contain path separators (/ or \\).";
+  return null;
+}
+
+function openTextPromptDialog(opts: {
+  title: string;
+  label: string;
+  defaultValue?: string;
+  confirmLabel?: string;
+  selectStem?: boolean;
+  validate?: (value: string) => string | null;
+}): Promise<string | null> {
+  const dialog = document.getElementById("text-prompt-dialog") as HTMLDialogElement | null;
+  const form = document.getElementById("text-prompt-form") as HTMLFormElement | null;
+  const titleEl = document.getElementById("text-prompt-title") as HTMLHeadingElement | null;
+  const labelEl = document.getElementById("text-prompt-label") as HTMLLabelElement | null;
+  const inputEl = document.getElementById("text-prompt-input") as HTMLInputElement | null;
+  const errorEl = document.getElementById("text-prompt-error") as HTMLParagraphElement | null;
+  const cancelBtn = document.getElementById("btn-cancel-text-prompt") as HTMLButtonElement | null;
+  const confirmBtn = document.getElementById("btn-confirm-text-prompt") as HTMLButtonElement | null;
+
+  if (!dialog || !form || !titleEl || !labelEl || !inputEl || !errorEl || !cancelBtn || !confirmBtn) {
+    return Promise.resolve(null);
+  }
+
+  titleEl.textContent = opts.title;
+  labelEl.textContent = opts.label;
+  confirmBtn.textContent = opts.confirmLabel ?? "OK";
+  inputEl.value = opts.defaultValue ?? "";
+  errorEl.textContent = "";
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    const onSubmit = (e: SubmitEvent) => {
+      const trimmed = inputEl.value.trim();
+      const err = opts.validate ? opts.validate(trimmed) : null;
+      if (err) {
+        e.preventDefault();
+        errorEl.textContent = err;
+        inputEl.focus();
+      }
+    };
+
+    const onCancelClick = () => {
+      dialog.close("");
+    };
+
+    const onInput = () => {
+      if (errorEl.textContent) errorEl.textContent = "";
+    };
+
+    const onClose = () => {
+      form.removeEventListener("submit", onSubmit);
+      cancelBtn.removeEventListener("click", onCancelClick);
+      inputEl.removeEventListener("input", onInput);
+      dialog.removeEventListener("close", onClose);
+      const result = dialog.returnValue === "confirm" ? inputEl.value.trim() : null;
+      dialog.returnValue = "";
+      resolve(result);
+    };
+
+    form.addEventListener("submit", onSubmit);
+    cancelBtn.addEventListener("click", onCancelClick);
+    inputEl.addEventListener("input", onInput);
+    dialog.addEventListener("close", onClose);
+
+    if (!dialog.open) dialog.showModal();
+    inputEl.focus();
+    if (opts.selectStem) {
+      const dotIdx = inputEl.value.lastIndexOf(".");
+      if (dotIdx > 0) {
+        inputEl.setSelectionRange(0, dotIdx);
+      } else {
+        inputEl.select();
+      }
+    } else {
+      inputEl.select();
+    }
+  });
+}
+
+function openConfirmDialog(opts: {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+}): Promise<boolean> {
+  const dialog = document.getElementById("confirm-dialog") as HTMLDialogElement | null;
+  const titleEl = document.getElementById("confirm-dialog-title") as HTMLHeadingElement | null;
+  const msgEl = document.getElementById("confirm-dialog-message") as HTMLParagraphElement | null;
+  const cancelBtn = document.getElementById("btn-confirm-cancel") as HTMLButtonElement | null;
+  const okBtn = document.getElementById("btn-confirm-ok") as HTMLButtonElement | null;
+
+  if (!dialog || !titleEl || !msgEl || !cancelBtn || !okBtn) {
+    return Promise.resolve(false);
+  }
+
+  titleEl.textContent = opts.title;
+  msgEl.textContent = opts.message;
+  cancelBtn.textContent = opts.cancelLabel ?? "Cancel";
+  okBtn.textContent = opts.confirmLabel ?? "OK";
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dialog.removeEventListener("close", onClose);
+      const confirmed = dialog.returnValue === "confirm";
+      dialog.returnValue = "";
+      resolve(confirmed);
+    };
+    dialog.addEventListener("close", onClose);
+    if (!dialog.open) dialog.showModal();
+  });
+}
+
 async function promptNewFileIn(dirPath: string) {
-  const name = window.prompt("New file name:", "notebook.ppy")?.trim();
+  const name = await openTextPromptDialog({
+    title: "New File",
+    label: "File name:",
+    defaultValue: "notebook.ppy",
+    confirmLabel: "Create",
+    selectStem: true,
+    validate: validateEntryName,
+  });
   if (!name) return;
   const fullPath = `${dirPath.replace(/\/+$/, "")}/${name}`;
   const initialContent = isCsvPath(name)
@@ -3072,7 +3221,13 @@ async function promptNewFileIn(dirPath: string) {
 }
 
 async function promptNewFolderIn(dirPath: string) {
-  const name = window.prompt("New folder name:", "new-folder")?.trim();
+  const name = await openTextPromptDialog({
+    title: "New Folder",
+    label: "Folder name:",
+    defaultValue: "new-folder",
+    confirmLabel: "Create",
+    validate: validateEntryName,
+  });
   if (!name) return;
   const fullPath = `${dirPath.replace(/\/+$/, "")}/${name}`;
   try {
@@ -3086,16 +3241,35 @@ async function promptNewFolderIn(dirPath: string) {
 }
 
 async function promptRenameEntry(entry: backend.DirEntryItem) {
-  const newName = window.prompt("Rename to:", entry.name)?.trim();
+  const newName = await openTextPromptDialog({
+    title: entry.is_dir ? "Rename Folder" : "Rename File",
+    label: "New name:",
+    defaultValue: entry.name,
+    confirmLabel: "Rename",
+    selectStem: !entry.is_dir,
+    validate: validateEntryName,
+  });
   if (!newName || newName === entry.name) return;
-  const parentDir = entry.path.replace(/[\\/][^\\/]+$/, "");
-  const newPath = `${parentDir}/${newName}`;
+  const sepMatch = entry.path.match(/([\\/])[^\\/]+$/);
+  const sep = sepMatch ? sepMatch[1] : "/";
+  const parentDir = sepMatch ? entry.path.slice(0, entry.path.length - sepMatch[0].length) : "";
+  const newPath = parentDir ? `${parentDir}${sep}${newName}` : newName;
   try {
     await backend.renamePath(entry.path, newPath);
+    const oldPrefix = `${entry.path}${sep}`;
     for (const t of tabs) {
-      if (t.path === entry.path) t.path = newPath;
+      if (t.path === entry.path) {
+        t.path = newPath;
+      } else if (entry.is_dir && t.path?.startsWith(oldPrefix)) {
+        t.path = `${newPath}${sep}${t.path.slice(oldPrefix.length)}`;
+      }
     }
-    if (currentPath === entry.path) currentPath = newPath;
+    if (currentPath === entry.path) {
+      currentPath = newPath;
+    } else if (entry.is_dir && currentPath?.startsWith(oldPrefix)) {
+      currentPath = `${newPath}${sep}${currentPath.slice(oldPrefix.length)}`;
+    }
+    renderTabsBar();
     updateTitle();
     await refreshFileTree();
     setStatus(`Renamed to ${newName}`);
@@ -3367,6 +3541,21 @@ function clearRecentFolders(): void {
 }
 
 async function openWorkspaceFolder(folderPath: string): Promise<void> {
+  if (tabs.length > 0 && folderPath !== rootDir) {
+    const folderName = folderPath.split(/[\\/]/).filter(Boolean).pop() ?? folderPath;
+    const hasDirty = tabs.some((t) => t.dirty);
+    const shouldCloseTabs = await openConfirmDialog({
+      title: "Open Folder",
+      message: hasDirty
+        ? `Close currently open tabs before opening "${folderName}"? Unsaved changes will be lost.`
+        : `Close currently open tabs before opening "${folderName}"?`,
+      confirmLabel: "Close Tabs",
+      cancelLabel: "Keep Tabs",
+    });
+    if (shouldCloseTabs) {
+      closeTabsWhere(() => true);
+    }
+  }
   rootDir = folderPath;
   expandedDirs.clear();
   sidebarEl.hidden = false;
@@ -3846,6 +4035,9 @@ function setDrawerTab(tab: DrawerTab) {
   tabDrawerWarningsEl.classList.toggle("active", isWarn);
   tabDrawerWarningsEl.setAttribute("aria-selected", String(isWarn));
   drawerPaneWarningsEl.hidden = !isWarn;
+  if (isVars || isWarn) {
+    renderSessionExports();
+  }
 
   tabDrawerConstantsEl.classList.toggle("active", isConst);
   tabDrawerConstantsEl.setAttribute("aria-selected", String(isConst));
@@ -3909,6 +4101,26 @@ function jumpToCellLine(cellIndex: number, line: number) {
   }
 }
 
+function appendLocationButtons(
+  container: HTMLElement,
+  locations: Array<{ cellIndex: number; line: number }>,
+): void {
+  for (const loc of locations) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "warn-loc-link";
+    const cell = cells[loc.cellIndex - 1];
+    const { text, title } = formatWarningLocationLabel(loc.cellIndex, loc.line, cell?.title);
+    btn.textContent = text;
+    btn.title = title;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      jumpToCellLine(loc.cellIndex, loc.line);
+    });
+    container.append(btn);
+  }
+}
+
 function renderNotebookWarnings(warnings: NotebookWarning[]) {
   warningsTbodyEl.innerHTML = "";
   const count = warnings.length;
@@ -3951,18 +4163,7 @@ function renderNotebookWarnings(warnings: NotebookWarning[]) {
 
     const tdLoc = document.createElement("td");
     tdLoc.className = "warn-loc-cell";
-    for (const loc of warn.locations) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "warn-loc-link";
-      btn.textContent = `Cell ${loc.cellIndex}:${loc.line}`;
-      btn.title = `Jump to Cell ${loc.cellIndex}, line ${loc.line}`;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        jumpToCellLine(loc.cellIndex, loc.line);
-      });
-      tdLoc.append(btn);
-    }
+    appendLocationButtons(tdLoc, warn.locations);
 
     tr.append(tdType, tdSymbol, tdMsg, tdLoc);
     warningsTbodyEl.append(tr);
@@ -4162,10 +4363,11 @@ function renderSessionExports(allExports?: Record<string, string>) {
 
       const tdCells = document.createElement("td");
       tdCells.className = "var-cells";
-      tdCells.textContent =
-        item.occurrences.length > 0
-          ? item.occurrences.map((o) => `Cell ${o.cellIndex}:${o.line}`).join(", ")
-          : "session";
+      if (item.occurrences.length > 0) {
+        appendLocationButtons(tdCells, item.occurrences);
+      } else {
+        tdCells.textContent = "session";
+      }
 
       const tdVal = document.createElement("td");
       tdVal.className = "var-value";
@@ -4722,6 +4924,9 @@ function createCellCard(initial: ParsedCell, insertAt?: number): CellState {
   titleInput.addEventListener("input", () => {
     state.title = titleInput.value;
     if (state.collapseMode !== "expanded") updateCellCollapseUI(state);
+    if (!variablesDrawerEl.hidden && (activeDrawerTab === "variables" || activeDrawerTab === "warnings")) {
+      renderSessionExports();
+    }
     markDirty();
   });
 
@@ -6361,18 +6566,22 @@ async function loadOutputsSidecarForTab(tabId: number, filePath: string): Promis
   }
 }
 
-function loadDocumentIntoCells(
-  src: string,
-  collapsedModes?: CellCollapseMode[],
-  savedOutputs?: NotebookOutputsFile | null,
-  tabId?: number,
-) {
+function clearNotebookCells() {
   for (const c of cells) {
     if (c.mediaBlobUrl) URL.revokeObjectURL(c.mediaBlobUrl);
     c.view.destroy();
     c.el.remove();
   }
   cells.length = 0;
+}
+
+function loadDocumentIntoCells(
+  src: string,
+  collapsedModes?: CellCollapseMode[],
+  savedOutputs?: NotebookOutputsFile | null,
+  tabId?: number,
+) {
+  clearNotebookCells();
   const parsedCells = parseDocument(src);
   const savedModes = collapsedModes ? null : loadCollapsedModesForPath(currentPath);
   parsedCells.forEach((parsed, idx) => {
@@ -7126,6 +7335,25 @@ async function formatNotebookCells(): Promise<boolean> {
   }
 }
 
+function trimTrailingWhitespaceInNotebookCells(): boolean {
+  let changed = false;
+  for (const cell of cells) {
+    if (cell.kind !== "code" && cell.kind !== "markdown" && cell.kind !== "deps") continue;
+    const oldText = cell.view.state.doc.toString();
+    const trimmed = oldText.replace(/[ \t]+$/gm, "");
+    if (trimmed !== oldText) {
+      cell.view.dispatch({
+        changes: { from: 0, to: oldText.length, insert: trimmed },
+      });
+      changed = true;
+    }
+  }
+  if (changed) {
+    markDirty();
+  }
+  return changed;
+}
+
 async function saveFile(): Promise<boolean> {
   if (!requireTauri()) return true;
   if (activeTab()?.kind === "settings") {
@@ -7133,7 +7361,7 @@ async function saveFile(): Promise<boolean> {
     return true;
   }
   const cur = activeTab();
-  if (cur?.kind === "image" || cur?.kind === "pdf") {
+  if (!cur || cur.kind === "image" || cur.kind === "pdf") {
     return true;
   }
   if (cur && cur.kind === "notebook") {
@@ -7141,8 +7369,18 @@ async function saveFile(): Promise<boolean> {
     if (shouldFormat) {
       await formatNotebookCells();
     }
+    const shouldTrimTrailing = currentConfig ? currentConfig.trim_trailing_whitespace !== false : true;
+    if (shouldTrimTrailing) {
+      trimTrailingWhitespaceInNotebookCells();
+    }
   }
-  const serialized = getActiveTabSerializedContent();
+  let serialized = getActiveTabSerializedContent();
+  if (cur.kind === "latex") {
+    const shouldTrimTrailing = currentConfig ? currentConfig.trim_trailing_whitespace !== false : true;
+    if (shouldTrimTrailing) {
+      serialized = serialized.replace(/[ \t]+$/gm, "");
+    }
+  }
   const path = await backend.saveFile(serialized, currentPath);
   if (path) {
     currentPath = path;
@@ -7187,6 +7425,8 @@ $("btn-collapse-sidebar").addEventListener("click", wrap(toggleSidebar));
 $("btn-change-folder").addEventListener("click", () => void changeRootFolder());
 $("btn-refresh-tree").addEventListener("click", () => void refreshFileTree());
 $("btn-new-tab").addEventListener("click", () => createNewTab());
+$("btn-empty-new-tab").addEventListener("click", () => createNewTab());
+$("btn-empty-open-file").addEventListener("click", () => void openFile());
 $("btn-run-all").addEventListener("click", wrap(runAllCells));
 $("btn-reset").addEventListener("click", wrap(() => resetSession(false)));
 function handleToggleCollapseAll() {

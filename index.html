@@ -107,6 +107,16 @@
             </div>
           </div>
           <div id="notebook"></div>
+          <div id="empty-workspace" class="empty-workspace" hidden>
+            <div class="empty-workspace-card">
+              <div class="empty-workspace-title">PhysPy</div>
+              <div class="empty-workspace-hint">No open tabs</div>
+              <div class="empty-workspace-actions">
+                <button id="btn-empty-new-tab" type="button" class="primary">New File (⌘N)</button>
+                <button id="btn-empty-open-file" type="button">Open File… (⌘O)</button>
+              </div>
+            </div>
+          </div>
           <div id="settings-view" hidden>
             <div class="settings-container">
               <div class="settings-top-bar">
@@ -178,6 +188,12 @@
                     <p class="settings-hint">
                       Automatically formats spacing around operators, variables, and arguments (e.g. <code>-2 * β * (r - r_e)</code>) without line length limits (equations remain on single readable lines).
                     </p>
+                  </div>
+                  <div class="settings-field">
+                    <label class="ipynb-checkbox">
+                      <input id="cfg-trim-trailing-whitespace" type="checkbox" checked />
+                      <span>Usuwaj spacje na końcu linii przy zapisie (<code>trim_trailing_whitespace</code>)</span>
+                    </label>
                   </div>
                 </div>
 
@@ -864,6 +880,34 @@
           <button type="button" id="btn-clear-var-desc">Wyczyść</button>
           <button type="button" id="btn-cancel-var-desc">Anuluj</button>
           <button type="submit" id="btn-save-var-desc" value="save" class="primary">Zapisz</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="text-prompt-dialog" closedby="any" class="export-html-modal" aria-labelledby="text-prompt-title" style="max-width: 440px;">
+      <form id="text-prompt-form" method="dialog">
+        <h2 id="text-prompt-title">Input</h2>
+        <div class="dialog-custom-row">
+          <label id="text-prompt-label" for="text-prompt-input">Name:</label>
+          <div class="dialog-input-group">
+            <input id="text-prompt-input" type="text" autocomplete="off" spellcheck="false" autofocus />
+          </div>
+        </div>
+        <p id="text-prompt-error" class="dialog-hint" style="color: #f87171; min-height: 1.2em; margin-top: 4px;"></p>
+        <div class="dialog-footer">
+          <button type="button" id="btn-cancel-text-prompt">Cancel</button>
+          <button type="submit" id="btn-confirm-text-prompt" value="confirm" class="primary">OK</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-dialog" closedby="any" class="export-html-modal" aria-labelledby="confirm-dialog-title" style="max-width: 440px;">
+      <form id="confirm-dialog-form" method="dialog">
+        <h2 id="confirm-dialog-title">Confirm</h2>
+        <p id="confirm-dialog-message" class="dialog-hint"></p>
+        <div class="dialog-footer">
+          <button type="submit" id="btn-confirm-cancel" value="cancel" autofocus>Cancel</button>
+          <button type="submit" id="btn-confirm-ok" value="confirm" class="primary">OK</button>
         </div>
       </form>
     </dialog>

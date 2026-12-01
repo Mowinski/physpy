@@ -13,9 +13,14 @@ import {
   resolveSymbolIdent,
   setConstantOverrides,
   toLatex,
+  varNameToLatex,
 } from "../src/editor/symbols";
 import { findMatrixLiterals } from "../src/editor/matrixConceal";
 import { findActiveCallAt } from "../src/editor/pythonAssist";
+import { physpyIndentService } from "../src/editor/pythonIndent";
+import { EditorState } from "@codemirror/state";
+import { getIndentation, indentUnit } from "@codemirror/language";
+import { python } from "@codemirror/lang-python";
 
 describe("editor symbols, matrices, and call site detection", () => {
   describe("symbols.ts", () => {
@@ -48,6 +53,10 @@ describe("editor symbols, matrices, and call site detection", () => {
       expect(accentToLatex("overline", "czas", "")).toBe("\\overline{\\text{czas}}");
       expect(accentToLatex("prime", "t", "_0")).toBe("{t}'_{0}");
       expect(accentToLatex("dprime", "\\theta", "")).toBe("{\\theta}''");
+
+      expect(varNameToLatex("u_\\beta1_2")).toBe("u_{\\beta{\\mathrm{1\\_2}}}");
+      expect(varNameToLatex("u_\\alpha")).toBe("u_{\\alpha}");
+      expect(varNameToLatex("vel_\\theta")).toBe("\\mathrm{vel}_{\\theta}");
     });
 
     it("resolves symbols to normalized Python identifiers", () => {
@@ -128,6 +137,38 @@ describe("editor symbols, matrices, and call site detection", () => {
     it("returns null outside calls or after control-flow keywords like if (...)", () => {
       expect(findActiveCallAt("if (x > 0", 8)).toBeNull();
       expect(findActiveCallAt("x = (1 + 2)", 11)).toBeNull();
+    });
+  });
+
+  describe("pythonIndent (physpyIndentService)", () => {
+    const indentAtEnd = (doc: string) => {
+      const state = EditorState.create({
+        doc,
+        extensions: [indentUnit.of("    "), physpyIndentService, python()],
+      });
+      return getIndentation(state, doc.length);
+    };
+
+    it("does not leak ArgList indentation after \\bar{...} and export const", () => {
+      const doc = [
+        "export const \\psi_1 = np.abs(\\bar{\\beta_1_1} - \\bar{\\beta_1_2})/2",
+        "export const \\psi_2 = np.abs(\\bar{\\beta_2_1} - \\bar{\\beta_2_2})/2",
+        "",
+        "export const \\delta_1 = np.abs(\\bar{\\alpha_1_1} - \\bar{\\alpha_1_2})/2",
+        "export const \\delta_2 = np.abs(\\bar{\\alpha_2_1} - \\bar{\\alpha_2_2})/2",
+        "",
+        "print('Kąt łamania pryzmatu 1:', \\psi_1.to('deg'))",
+        "print('Kat najmniejszego odchylenia:', \\delta_2.to('deg'))",
+        "",
+      ].join("\n");
+      expect(indentAtEnd(doc)).toBe(0);
+    });
+
+    it("indents blocks, multi-line brackets, and dedents closing brackets and return", () => {
+      expect(indentAtEnd("def f(x):\n")).toBe(4);
+      expect(indentAtEnd("def f(x):\n    return x\n")).toBe(0);
+      expect(indentAtEnd("const b = np.array([\n")).toBe(4);
+      expect(indentAtEnd("const b = np.array([\n    1,\n])\n")).toBe(0);
     });
   });
 });

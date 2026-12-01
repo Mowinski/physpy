@@ -7,7 +7,11 @@ so mathematical expressions and physical equations remain on single readable lin
 
 from __future__ import annotations
 
+import ast
+import io
+import keyword
 import re
+import tokenize
 from typing import Any
 
 try:
@@ -115,14 +119,151 @@ def _unmask_symbols(src: str) -> str:
     return pattern.sub(r"\\\1\2", src)
 
 
+_BINARY_OPS = {
+    "+", "-", "*", "/", "//", "%", "**", "@",
+    "==", "!=", "<", ">", "<=", ">=",
+    "=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=",
+    "&", "|", "^", "<<", ">>", "&=", "|=", "^=", "<<=", ">>=",
+    ":=", "->",
+}
+
+_UNARY_PREV_OPS = _BINARY_OPS | {"(", "[", "{", ",", ":", ";"}
+_UNARY_PREV_KW = {
+    "return", "yield", "if", "elif", "while", "assert", "raise",
+    "not", "and", "or", "in", "is", "lambda", "else", "await",
+}
+_SPACE_BEFORE_PAREN_KW = set(keyword.kwlist)
+
+
+def _fallback_format_python(src: str) -> str:
+    """Pure-stdlib Python spacing formatter used when `black` is not installed."""
+    ast.parse(src)
+    tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    orig_lines = src.splitlines(keepends=True)
+    # Track indentation from original physical lines
+    lines_out: list[str] = []
+    cur_line_parts: list[str] = []
+    cur_lineno = 1
+    prev_tok: tokenize.TokenInfo | None = None
+    prev_was_unary = False
+    bracket_stack: list[str] = []
+    arg_has_colon_stack: list[bool] = []
+
+    def flush_line(newline_str: str) -> None:
+        nonlocal cur_line_parts, prev_tok, prev_was_unary
+        line_text = "".join(cur_line_parts).rstrip(" \t")
+        lines_out.append(line_text + newline_str)
+        cur_line_parts = []
+        prev_tok = None
+        prev_was_unary = False
+
+    for tok in tokens:
+        if tok.type in (tokenize.ENCODING, tokenize.ENDMARKER, tokenize.INDENT, tokenize.DEDENT):
+            continue
+
+        while cur_lineno < tok.start[0]:
+            nl = "\n"
+            if 1 <= cur_lineno <= len(orig_lines) and orig_lines[cur_lineno - 1].endswith("\r\n"):
+                nl = "\r\n"
+            flush_line(nl)
+            cur_lineno += 1
+
+        if tok.type in (tokenize.NL, tokenize.NEWLINE):
+            nl = tok.string if tok.string in ("\n", "\r\n") else "\n"
+            flush_line(nl)
+            cur_lineno += 1
+            continue
+
+        s = tok.string
+        is_unary = False
+        if s in ("+", "-", "~"):
+            if (
+                prev_tok is None
+                or prev_tok.string in _UNARY_PREV_OPS
+                or (prev_tok.type == tokenize.NAME and prev_tok.string in _UNARY_PREV_KW)
+            ):
+                is_unary = True
+
+        if prev_tok is None:
+            # Preserve exact leading indentation from the original line
+            raw_line = orig_lines[tok.start[0] - 1] if tok.start[0] - 1 < len(orig_lines) else ""
+            indent = raw_line[: tok.start[1]]
+            cur_line_parts.append(indent + s)
+        else:
+            p = prev_tok.string
+            sep = " "
+
+            if tok.type == tokenize.COMMENT:
+                sep = "  "
+            elif prev_was_unary:
+                sep = ""
+            elif p in ("(", "[", "{") or s in (")", "]", "}"):
+                sep = ""
+            elif s in (",", ";"):
+                sep = ""
+            elif p in (",", ";"):
+                sep = " "
+            elif s == ".":
+                sep = " " if (prev_tok.type == tokenize.NUMBER and "." not in p) else ""
+            elif p == ".":
+                sep = ""
+            elif s == ":":
+                sep = ""
+            elif p == ":":
+                in_slice = bool(bracket_stack and bracket_stack[-1] == "[")
+                sep = "" if in_slice else " "
+            elif s in ("(", "["):
+                if prev_tok.type == tokenize.NAME and p not in _SPACE_BEFORE_PAREN_KW:
+                    sep = ""
+                elif p in (")", "]"):
+                    sep = ""
+                else:
+                    sep = " "
+            elif s == "=" and bracket_stack and bracket_stack[-1] == "(":
+                has_colon = bool(arg_has_colon_stack and arg_has_colon_stack[-1])
+                sep = " " if has_colon else ""
+            elif p == "=" and bracket_stack and bracket_stack[-1] == "(":
+                has_colon = bool(arg_has_colon_stack and arg_has_colon_stack[-1])
+                sep = " " if has_colon else ""
+            elif s in _BINARY_OPS or p in _BINARY_OPS:
+                sep = " "
+            elif prev_tok.type in (tokenize.NAME, tokenize.NUMBER, tokenize.STRING) and tok.type in (
+                tokenize.NAME, tokenize.NUMBER, tokenize.STRING
+            ):
+                sep = " "
+            else:
+                sep = " "
+
+            cur_line_parts.append(sep + s)
+
+        if s in ("(", "[", "{"):
+            bracket_stack.append(s)
+            if s == "(":
+                arg_has_colon_stack.append(False)
+        elif s in (")", "]", "}") and bracket_stack:
+            popped = bracket_stack.pop()
+            if popped == "(" and arg_has_colon_stack:
+                arg_has_colon_stack.pop()
+        elif s == ":" and bracket_stack and bracket_stack[-1] == "(" and arg_has_colon_stack:
+            arg_has_colon_stack[-1] = True
+        elif s == "," and bracket_stack and bracket_stack[-1] == "(" and arg_has_colon_stack:
+            arg_has_colon_stack[-1] = False
+
+        prev_tok = tok
+        prev_was_unary = is_unary
+
+    if cur_line_parts:
+        lines_out.append("".join(cur_line_parts).rstrip(" \t"))
+
+    return "".join(lines_out)
+
+
 def format_physpy_code(src: str, line_length: int = 999999) -> str:
     """Format PhysPy/Python source code with Black without line length limits.
 
     If the source cannot be parsed (e.g. invalid syntax or unbalanced parentheses while editing),
     the original source is returned untouched.
     """
-    if not _HAS_BLACK:
-        return src
     if not src or not src.strip():
         return src
 
@@ -178,10 +319,13 @@ def format_physpy_code(src: str, line_length: int = 999999) -> str:
 
     prep_code = "".join(pass2_lines)
 
-    # 5. Format using Black
+    # 5. Format using Black (or stdlib tokenize fallback if black is not installed)
     try:
-        mode = black.Mode(line_length=line_length)
-        formatted = black.format_str(prep_code, mode=mode)
+        if _HAS_BLACK and black is not None:
+            mode = black.Mode(line_length=line_length)
+            formatted = black.format_str(prep_code, mode=mode)
+        else:
+            formatted = _fallback_format_python(prep_code)
     except Exception:
         # Syntax error, unbalanced brackets, or unparseable construct: safely return original
         return src

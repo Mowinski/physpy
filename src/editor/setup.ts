@@ -17,6 +17,7 @@ import {
 } from "./codeIntelligence";
 import { debugLineField, setDebugLine } from "./debuggerExtension";
 import { clearFindHighlights, findHighlightField, setFindHighlights } from "./findHighlight";
+import { physpyIndentService } from "./pythonIndent";
 
 export {
   clearFindHighlights,
@@ -33,7 +34,7 @@ let defaultTabSize = 4;
 
 function buildCodeModeExtensions(isCode: boolean): Extension[] {
   if (!isCode) return [];
-  return [python(), symbolCompletions, mathSymbols, matrixConcealField, constLinter];
+  return [physpyIndentService, python(), symbolCompletions, mathSymbols, matrixConcealField, constLinter];
 }
 
 export function reconfigureEditorCodeMode(view: EditorView, isCode: boolean): void {
