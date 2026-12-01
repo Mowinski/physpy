@@ -234,6 +234,7 @@ const expandedDirs = new Set<string>();
 let activeSettingsScope: "global" | "workspace" = "global";
 
 const notebookEl = $<HTMLDivElement>("notebook");
+const emptyWorkspaceEl = $<HTMLDivElement>("empty-workspace");
 const settingsViewEl = $<HTMLDivElement>("settings-view");
 const csvViewEl = $<HTMLDivElement>("csv-view");
 const latexViewEl = $<HTMLDivElement>("latex-view");
@@ -533,8 +534,8 @@ function updateTitle() {
     tab.path = currentPath;
     tab.dirty = dirty;
   }
-  const name = tab ? tabDisplayName(tab) : (currentPath?.split(/[\\/]/).pop() ?? "untitled.ppy");
-  document.title = `${tab?.dirty ? "● " : ""}${name} — PhysPy`;
+  const name = tab ? tabDisplayName(tab) : currentPath?.split(/[\\/]/).pop();
+  document.title = name ? `${tab?.dirty ? "● " : ""}${name} — PhysPy` : "PhysPy";
   renderTabsBar();
   highlightActiveFileInTree();
 }
@@ -995,6 +996,7 @@ function switchToTab(tabId: number) {
     saveActiveTabSnapshot();
   }
   activeTabId = target.id;
+  emptyWorkspaceEl.hidden = true;
   if (target.kind === "settings") {
     notebookEl.hidden = true;
     csvViewEl.hidden = true;
@@ -1129,28 +1131,38 @@ function switchToTab(tabId: number) {
   saveSessionState();
 }
 
+function showEmptyWorkspace() {
+  clearTimeout(autoSaveTimer);
+  activeTabId = 0;
+  currentPath = null;
+  dirty = false;
+  clearNotebookCells();
+  notebookEl.hidden = true;
+  settingsViewEl.hidden = true;
+  csvViewEl.hidden = true;
+  latexViewEl.hidden = true;
+  imageViewEl.hidden = true;
+  pdfViewEl.hidden = true;
+  emptyWorkspaceEl.hidden = false;
+  updateCollapseToolbarButtons();
+  renderSessionExports();
+  updateTitle();
+  renderOutline();
+  saveSessionState();
+}
+
 function closeTab(tabId: number) {
   const idx = tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
   if (tabId === activeTabId && tabs[idx]?.kind === "pdf") {
     pdfViewer?.saveCurrentPosition();
   }
-  if (tabs.length === 1) {
-    // Keep one clean untitled tab open
-    tabs[0].kind = "notebook";
-    tabs[0].path = null;
-    tabs[0].untitledName = `untitled-${untitledCounter++}.ppy`;
-    tabs[0].content = "# %% Cell 1\n";
-    tabs[0].dirty = false;
-    tabs[0].collapsedCells = undefined;
-    tabs[0].savedOutputs = undefined;
-    activeTabId = 0;
-    switchToTab(tabs[0].id);
-    saveSessionState();
-    return;
-  }
   const wasActive = tabId === activeTabId;
   tabs.splice(idx, 1);
+  if (tabs.length === 0) {
+    showEmptyWorkspace();
+    return;
+  }
   if (wasActive) {
     const nextIdx = Math.min(idx, tabs.length - 1);
     activeTabId = 0;
@@ -1166,7 +1178,7 @@ function closeTabsWhere(predicate: (t: TabDoc, idx: number) => boolean) {
   const remaining = tabs.filter((t, i) => !predicate(t, i));
   if (remaining.length === 0) {
     tabs.length = 0;
-    createNewTab({ path: null, content: "# %% Cell 1\n" });
+    showEmptyWorkspace();
     return;
   }
   tabs.length = 0;
@@ -6486,18 +6498,22 @@ async function loadOutputsSidecarForTab(tabId: number, filePath: string): Promis
   }
 }
 
-function loadDocumentIntoCells(
-  src: string,
-  collapsedModes?: CellCollapseMode[],
-  savedOutputs?: NotebookOutputsFile | null,
-  tabId?: number,
-) {
+function clearNotebookCells() {
   for (const c of cells) {
     if (c.mediaBlobUrl) URL.revokeObjectURL(c.mediaBlobUrl);
     c.view.destroy();
     c.el.remove();
   }
   cells.length = 0;
+}
+
+function loadDocumentIntoCells(
+  src: string,
+  collapsedModes?: CellCollapseMode[],
+  savedOutputs?: NotebookOutputsFile | null,
+  tabId?: number,
+) {
+  clearNotebookCells();
   const parsedCells = parseDocument(src);
   const savedModes = collapsedModes ? null : loadCollapsedModesForPath(currentPath);
   parsedCells.forEach((parsed, idx) => {
@@ -7258,7 +7274,7 @@ async function saveFile(): Promise<boolean> {
     return true;
   }
   const cur = activeTab();
-  if (cur?.kind === "image" || cur?.kind === "pdf") {
+  if (!cur || cur.kind === "image" || cur.kind === "pdf") {
     return true;
   }
   if (cur && cur.kind === "notebook") {
@@ -7312,6 +7328,8 @@ $("btn-collapse-sidebar").addEventListener("click", wrap(toggleSidebar));
 $("btn-change-folder").addEventListener("click", () => void changeRootFolder());
 $("btn-refresh-tree").addEventListener("click", () => void refreshFileTree());
 $("btn-new-tab").addEventListener("click", () => createNewTab());
+$("btn-empty-new-tab").addEventListener("click", () => createNewTab());
+$("btn-empty-open-file").addEventListener("click", () => void openFile());
 $("btn-run-all").addEventListener("click", wrap(runAllCells));
 $("btn-reset").addEventListener("click", wrap(() => resetSession(false)));
 function handleToggleCollapseAll() {

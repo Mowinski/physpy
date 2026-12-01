@@ -2403,9 +2403,48 @@ dialog::backdrop {
 
 /* Settings Tab View (#settings-view) */
 #notebook[hidden],
+#empty-workspace[hidden],
 #settings-view[hidden],
 #csv-view[hidden] {
   display: none;
+}
+
+#empty-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--muted);
+  user-select: none;
+}
+
+.empty-workspace-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.empty-workspace-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+  opacity: 0.7;
+}
+
+.empty-workspace-hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.empty-workspace-actions {
+  display: flex;
+  gap: 8px;
 }
 
 #settings-view {
