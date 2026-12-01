@@ -172,7 +172,13 @@ def debug_cell(
     err_buf = io.StringIO()
 
     try:
-        tree = to_ast(source, filename, predeclared_consts=session.consts)
+        other_consts, redeclarable = session.consts_for_cell(filename)
+        tree = to_ast(
+            source,
+            filename,
+            predeclared_consts=other_consts,
+            redeclarable_consts=redeclarable,
+        )
         has_last_expr = bool(tree.body and isinstance(tree.body[-1], ast.Expr))
         if has_last_expr:
             main_body = tree.body[:-1]
@@ -347,8 +353,7 @@ def debug_cell(
     # Save exports
     for k, v in cell_exports.items():
         session.exports[k] = v
-    for k in cell_consts:
-        session.consts.add(k)
+    session.commit_cell_consts(filename, cell_consts, clear_stale=(exit_code == 0))
 
     return CellResult(
         stdout=out_buf.getvalue(),
