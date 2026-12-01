@@ -137,7 +137,7 @@ export function toLatex(name: string, tail: string): string {
   return base + formatSubscriptTail(tail);
 }
 
-/** Converts a variable identifier (e.g. `\m_0`, `\rho_w`, `u_T`) to LaTeX for KaTeX rendering, or `null` if plain. */
+/** Converts a variable identifier (e.g. `\m_0`, `\rho_w`, `u_T`, `u_\beta1_2`) to LaTeX for KaTeX rendering, or `null` if plain. */
 export function varNameToLatex(varName: string): string | null {
   const trimmed = varName.trim();
   if (!trimmed) return null;
@@ -148,6 +148,15 @@ export function varNameToLatex(varName: string): string | null {
     }
     if (symMatch[3] !== undefined) {
       return toLatex(symMatch[3], symMatch[4] ?? "");
+    }
+  }
+  const prefixSymMatch = /^([A-Za-z][A-Za-z0-9]*)_(\\.+)$/.exec(trimmed);
+  if (prefixSymMatch) {
+    const subLatex = varNameToLatex(prefixSymMatch[2]);
+    if (subLatex !== null) {
+      const base = prefixSymMatch[1];
+      const baseLatex = base.length === 1 ? base : `\\mathrm{${base}}`;
+      return `${baseLatex}_{${subLatex}}`;
     }
   }
   const subMatch = /^([A-Za-z]+)(_[A-Za-z0-9]+)$/.exec(trimmed);

@@ -322,9 +322,9 @@ function buildDecorations(view: EditorView): DecorationSet {
       }
 
       for (const m of text.matchAll(symbolRe)) {
-        const start = lineFrom + m.index!;
+        let start = lineFrom + m.index!;
         const end = start + m[0].length;
-        const [raw, accent, inner, name, tail] = m;
+        let [raw, accent, inner, name, tail] = m;
         let latex: string | null = null;
         if (accent !== undefined && inner !== undefined) {
           if (isValidAccentSymbol(accent, inner)) {
@@ -334,6 +334,14 @@ function buildDecorations(view: EditorView): DecorationSet {
           latex = toLatex(name, tail ?? "");
         }
         if (latex === null) continue;
+        const prefixMatch = /(?:^|[^A-Za-z0-9_\\])([A-Za-z][A-Za-z0-9]*)_$/.exec(text.slice(0, m.index!));
+        if (prefixMatch) {
+          const base = prefixMatch[1];
+          const baseLatex = base.length === 1 ? base : `\\mathrm{${base}}`;
+          start -= base.length + 1;
+          raw = `${base}_${raw}`;
+          latex = `${baseLatex}_{${latex}}`;
+        }
         if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         items.push({
           from: start,

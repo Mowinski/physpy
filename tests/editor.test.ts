@@ -13,6 +13,7 @@ import {
   resolveSymbolIdent,
   setConstantOverrides,
   toLatex,
+  varNameToLatex,
 } from "../src/editor/symbols";
 import { findMatrixLiterals } from "../src/editor/matrixConceal";
 import { findActiveCallAt } from "../src/editor/pythonAssist";
@@ -48,6 +49,10 @@ describe("editor symbols, matrices, and call site detection", () => {
       expect(accentToLatex("overline", "czas", "")).toBe("\\overline{\\text{czas}}");
       expect(accentToLatex("prime", "t", "_0")).toBe("{t}'_{0}");
       expect(accentToLatex("dprime", "\\theta", "")).toBe("{\\theta}''");
+
+      expect(varNameToLatex("u_\\beta1_2")).toBe("u_{\\beta{\\mathrm{1\\_2}}}");
+      expect(varNameToLatex("u_\\alpha")).toBe("u_{\\alpha}");
+      expect(varNameToLatex("vel_\\theta")).toBe("\\mathrm{vel}_{\\theta}");
     });
 
     it("resolves symbols to normalized Python identifiers", () => {
