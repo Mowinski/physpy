@@ -85,4 +85,23 @@ describe("aiChatContext", () => {
     const files = await collectWorkspaceTextFiles("/ws", async (dir) => fsMap[dir] ?? []);
     expect(files.map((f) => f.path)).toEqual(["/ws/src/helper.py", "/ws/report.tex"]);
   });
+
+  it("respects shouldExclude and fileFilter when collecting workspace text files", async () => {
+    const fsMap: Record<string, { name: string; path: string; is_dir: boolean }[]> = {
+      "/ws": [
+        { name: "hidden_dir", path: "/ws/hidden_dir", is_dir: true },
+        { name: "main.tex", path: "/ws/main.tex", is_dir: false },
+        { name: "main.run.xml", path: "/ws/main.run.xml", is_dir: false },
+        { name: "secret.tex", path: "/ws/secret.tex", is_dir: false },
+      ],
+      "/ws/hidden_dir": [{ name: "notes.tex", path: "/ws/hidden_dir/notes.tex", is_dir: false }],
+    };
+
+    const excluded = new Set(["/ws/hidden_dir", "/ws/secret.tex"]);
+    const files = await collectWorkspaceTextFiles("/ws", async (dir) => fsMap[dir] ?? [], {
+      shouldExclude: (p) => excluded.has(p),
+      fileFilter: (name) => name.endsWith(".tex"),
+    });
+    expect(files.map((f) => f.path)).toEqual(["/ws/main.tex"]);
+  });
 });
