@@ -39,10 +39,7 @@ jobs:
         include:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
-            label: macos-arm64
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            label: macos-x64
+            label: macos
           - platform: ubuntu-22.04
             args: ""
             label: linux-x64
@@ -88,7 +85,11 @@ jobs:
         run: npm ci
 
       - name: Fetch uv sidecar binary
-        run: node scripts/fetch-uv.cjs ${{ matrix.args }}
+        run: |
+          node scripts/fetch-uv.cjs ${{ matrix.args }}
+          if [ "${{ matrix.label }}" = "macos" ]; then
+            node scripts/fetch-uv.cjs --target x86_64-apple-darwin
+          fi
 
       - name: Build Tauri bundles
         uses: tauri-apps/tauri-action@v0
@@ -109,6 +110,27 @@ jobs:
           releaseDraft: ${{ inputs.release_draft != null && inputs.release_draft || false }}
           prerelease: ${{ inputs.prerelease || false }}
           args: ${{ matrix.args }}
+
+      - name: Build Tauri bundles (macOS x64)
+        if: matrix.label == 'macos'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_MEASUREMENT_ID: ${{ secrets.VITE_FIREBASE_MEASUREMENT_ID }}
+          VITE_FIREBASE_FUNCTIONS_URL: ${{ secrets.VITE_FIREBASE_FUNCTIONS_URL }}
+        with:
+          tagName: ${{ inputs.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v__VERSION__-build.{0}', github.run_number)) }}
+          releaseName: "PhysPy ${{ inputs.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v__VERSION__ (build #{0})', github.run_number)) }}"
+          releaseBody: "Desktop builds for ${{ inputs.tag_name || github.ref_name }}."
+          releaseDraft: ${{ inputs.release_draft != null && inputs.release_draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
+          args: --target x86_64-apple-darwin
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
