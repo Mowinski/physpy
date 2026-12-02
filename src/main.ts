@@ -37,6 +37,21 @@ import {
   updateVariableDescriptionInSource,
 } from "./variableDescriptions";
 import { toRelativePath } from "./pathUtils";
+import {
+  type WorkspaceRoot,
+  addExcludedPath,
+  addWorkspaceRoot,
+  getPrimaryRootDir,
+  getWorkspaceRootDisplayName,
+  isPathExcluded,
+  normalizeExcludedPaths,
+  normalizeWorkspaceRoots,
+  pathBasename,
+  removeExcludedPath,
+  removeWorkspaceRoot,
+  renameWorkspaceRoot,
+  resolveRelativeCopyBase,
+} from "./workspaceRoots";
 import { formatWarningLocationLabel } from "./warningUtils";
 import {
   type AiChatContextFile,
@@ -224,6 +239,9 @@ let untitledCounter = 1;
 let execCounter = 0;
 let currentPath: string | null = null;
 let rootDir: string | null = null;
+let workspaceRoots: WorkspaceRoot[] = [];
+let excludedWorkspacePaths: string[] = [];
+let hasCustomWorkspaceState = false;
 let dirty = false;
 let sessionRuntimeExports: Record<string, string> = {};
 const cells: CellState[] = [];
@@ -800,7 +818,15 @@ function openContextMenu(x: number, y: number, items: MenuAction[]) {
   firstBtn?.focus({ preventScroll: true });
 }
 
+function syncRootDirFromWorkspace() {
+  rootDir = getPrimaryRootDir(workspaceRoots);
+}
+
 function buildCopyPathAction(targetPath: string | null | undefined): MenuAction {
+  const activeDocPath = activeTab()?.path ?? currentPath;
+  const relBase = targetPath
+    ? resolveRelativeCopyBase(activeDocPath, targetPath, workspaceRoots)
+    : null;
   return {
     label: "Copy Path",
     disabled: !targetPath,
@@ -814,10 +840,10 @@ function buildCopyPathAction(targetPath: string | null | undefined): MenuAction 
       },
       {
         label: "Relative",
-        disabled: !targetPath || !rootDir,
+        disabled: !targetPath || !relBase,
         run: () => {
-          if (targetPath && rootDir) {
-            void navigator.clipboard?.writeText(toRelativePath(rootDir, targetPath));
+          if (targetPath && relBase) {
+            void navigator.clipboard?.writeText(toRelativePath(relBase, targetPath));
           }
         },
       },
@@ -862,6 +888,8 @@ function saveSessionState() {
     const activePath = activeTabObj && activeTabObj.kind !== "settings" ? activeTabObj.path : null;
     const session = {
       rootDir,
+      workspaceRoots,
+      excludedWorkspacePaths,
       fileTabs,
       activePath,
     };
@@ -1300,8 +1328,9 @@ async function applyHierarchicalConfig(
       void refreshFileTree();
     }
 
-    if (isInitialBoot && !rootDir && cfg.resolved_startup_dir) {
-      rootDir = cfg.resolved_startup_dir;
+    if (isInitialBoot && !hasCustomWorkspaceState && !rootDir && cfg.resolved_startup_dir) {
+      workspaceRoots = [{ path: cfg.resolved_startup_dir, kind: "folder" }];
+      syncRootDirFromWorkspace();
     }
     if (isInitialBoot && cfg.python_path && !activeInterpreterPath) {
       try {
@@ -1870,7 +1899,10 @@ async function saveSettingsScope() {
 
     const eff = await applyHierarchicalConfig(rootDir);
     if (eff && eff.resolved_startup_dir && eff.resolved_startup_dir !== prevStartup && activeSettingsScope === "global") {
-      rootDir = eff.resolved_startup_dir;
+      if (workspaceRoots.length <= 1 && workspaceRoots[0]?.kind !== "file") {
+        workspaceRoots = [{ path: eff.resolved_startup_dir, kind: "folder" }];
+        syncRootDirFromWorkspace();
+      }
     }
     await refreshFileTree();
     setStatus(`Saved & applied ${saved.file_path}`);
@@ -3301,6 +3333,214 @@ function formatHiddenUnsupportedCount(count: number): string {
   return `${count} ukrytych nieobsługiwanych plików`;
 }
 
+function appendFileRow(
+  container: HTMLElement,
+  entry: backend.DirEntryItem,
+  depth: number,
+  workspaceRoot?: WorkspaceRoot,
+) {
+  const itemWrap = document.createElement("div");
+  itemWrap.className = "tree-item";
+
+  const row = document.createElement("div");
+  row.className = `tree-row is-file${workspaceRoot ? " is-workspace-root" : ""}`;
+  row.style.paddingLeft = `${10 + depth * 14}px`;
+  row.dataset.path = entry.path;
+  row.title = workspaceRoot?.name ? `${workspaceRoot.name} (${entry.path})` : entry.path;
+  if (entry.path === currentPath) row.classList.add("active");
+
+  const icon = document.createElement("span");
+  icon.className = "tree-icon";
+
+  const label = document.createElement("span");
+  label.className = "tree-label";
+  label.textContent = workspaceRoot ? getWorkspaceRootDisplayName(workspaceRoot) : entry.name;
+
+  row.append(icon, label);
+  if (workspaceRoot) {
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "tree-root-remove-btn";
+    removeBtn.title = "Remove from Workspace";
+    removeBtn.setAttribute("aria-label", `Remove ${getWorkspaceRootDisplayName(workspaceRoot)} from Workspace`);
+    removeBtn.textContent = "✕";
+    removeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void removeRootFromWorkspace(workspaceRoot);
+    });
+    row.append(removeBtn);
+  }
+  itemWrap.append(row);
+
+  const isIpynb = entry.name.toLowerCase().endsWith(".ipynb");
+  const isImage = isImagePath(entry.name);
+  const isPdf = isPdfPath(entry.name);
+  const isMedia = isMediaFilename(entry.name);
+  const isSupported = isSupportedFilePath(entry.name);
+  icon.textContent = fileIcon(entry.name);
+  if (!isSupported) {
+    row.classList.add("is-unsupported");
+    row.title = `${row.title} (nieobsługiwany typ pliku)`;
+  }
+  row.addEventListener("click", () => {
+    if (isIpynb) {
+      void openIpynbImportDialog(entry.path);
+    } else if (isImage || isPdf) {
+      void openFileByPath(entry.path);
+    } else if (isMedia) {
+      insertMediaCellWithFile(entry.path);
+    } else {
+      void openFileByPath(entry.path);
+    }
+  });
+  row.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const parentDir = entry.path.replace(/[\\/][^\\/]+$/, "");
+    const actions: MenuAction[] = [];
+    if (isIpynb) {
+      actions.push(
+        {
+          label: "✨ Import to PhysPy (.ppy)…",
+          run: () => openIpynbImportDialog(entry.path),
+        },
+        { separator: true },
+      );
+    }
+    if (isImage) {
+      actions.push({
+        label: "🖼 Open Image Preview in Tab",
+        run: () => openFileByPath(entry.path),
+      });
+    }
+    if (isPdf) {
+      actions.push({
+        label: "📕 Open PDF in Tab",
+        run: () => openFileByPath(entry.path),
+      });
+    }
+    if (isMedia) {
+      actions.push(
+        {
+          label: "📄 Embed in Notebook as Media Cell",
+          run: () => insertMediaCellWithFile(entry.path),
+        },
+        { separator: true },
+      );
+    }
+    if (!isMedia) {
+      actions.push({
+        label: isIpynb
+          ? "Open Raw JSON in Tab"
+          : isSupported
+            ? "Open in Tab"
+            : "❓ Open as Text in Tab",
+        run: () => openFileByPath(entry.path),
+      });
+    }
+    if (workspaceRoot) {
+      actions.push(
+        { separator: true },
+        { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(workspaceRoot) },
+        { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(workspaceRoot) },
+      );
+    } else {
+      actions.push(
+        { label: "New File…", run: () => promptNewFileIn(parentDir) },
+        { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+        { separator: true },
+        { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
+        { label: "Rename…", run: () => promptRenameEntry(entry) },
+        { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
+      );
+    }
+    actions.push(
+      { separator: true },
+      buildCopyPathAction(entry.path),
+    );
+    openContextMenu(e.clientX, e.clientY, actions);
+  });
+
+  container.append(itemWrap);
+}
+
+function appendFolderRootNode(root: WorkspaceRoot) {
+  const itemWrap = document.createElement("div");
+  itemWrap.className = "tree-item";
+
+  const row = document.createElement("div");
+  row.className = "tree-row is-dir is-workspace-root";
+  row.style.paddingLeft = "10px";
+  row.dataset.path = root.path;
+  row.title = root.name ? `${root.name} (${root.path})` : root.path;
+
+  const icon = document.createElement("span");
+  icon.className = "tree-icon";
+
+  const label = document.createElement("span");
+  label.className = "tree-label";
+  label.textContent = getWorkspaceRootDisplayName(root);
+
+  row.append(icon, label);
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "tree-root-remove-btn";
+  removeBtn.title = "Remove from Workspace";
+  removeBtn.setAttribute("aria-label", `Remove ${getWorkspaceRootDisplayName(root)} from Workspace`);
+  removeBtn.textContent = "✕";
+  removeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void removeRootFromWorkspace(root);
+  });
+  row.append(removeBtn);
+  itemWrap.append(row);
+
+  const childrenWrap = document.createElement("div");
+  childrenWrap.className = "tree-children";
+  const isOpen = expandedDirs.has(root.path);
+  childrenWrap.hidden = !isOpen;
+  icon.textContent = isOpen ? "▾ 📁" : "▸ 📁";
+  itemWrap.append(childrenWrap);
+
+  if (isOpen) {
+    void renderTreeBranch(childrenWrap, root.path, 1);
+  }
+
+  const toggleDir = async () => {
+    if (expandedDirs.has(root.path)) {
+      expandedDirs.delete(root.path);
+      childrenWrap.hidden = true;
+      icon.textContent = "▸ 📁";
+    } else {
+      expandedDirs.add(root.path);
+      childrenWrap.hidden = false;
+      icon.textContent = "▾ 📁";
+      await renderTreeBranch(childrenWrap, root.path, 1);
+    }
+  };
+
+  row.addEventListener("click", () => void toggleDir());
+  row.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenu(e.clientX, e.clientY, [
+      {
+        label: expandedDirs.has(root.path) ? "Collapse Folder" : "Expand Folder",
+        run: toggleDir,
+      },
+      { label: "New File…", run: () => promptNewFileIn(root.path) },
+      { label: "New Folder…", run: () => promptNewFolderIn(root.path) },
+      { separator: true },
+      { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(root) },
+      { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(root) },
+      { separator: true },
+      buildCopyPathAction(root.path),
+    ]);
+  });
+
+  fileTreeEl.append(itemWrap);
+}
+
 async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: number) {
   const seq = Number(container.dataset.renderSeq || "0") + 1;
   container.dataset.renderSeq = String(seq);
@@ -3321,10 +3561,13 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
   if (container.dataset.renderSeq !== String(seq)) return;
   container.innerHTML = "";
 
+  const nonExcludedEntries = entries.filter(
+    (entry) => !isPathExcluded(excludedWorkspacePaths, entry.path),
+  );
   const visibleEntries = currentConfig?.hide_unsupported_files
-    ? entries.filter((entry) => entry.is_dir || isSupportedFilePath(entry.name))
-    : entries;
-  const hiddenCount = entries.length - visibleEntries.length;
+    ? nonExcludedEntries.filter((entry) => entry.is_dir || isSupportedFilePath(entry.name))
+    : nonExcludedEntries;
+  const hiddenCount = nonExcludedEntries.length - visibleEntries.length;
 
   if (visibleEntries.length === 0 && depth === 0) {
     const emptyEl = document.createElement("div");
@@ -3338,27 +3581,27 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
   }
 
   for (const entry of visibleEntries) {
-    const itemWrap = document.createElement("div");
-    itemWrap.className = "tree-item";
-
-    const row = document.createElement("div");
-    row.className = `tree-row ${entry.is_dir ? "is-dir" : "is-file"}`;
-    row.style.paddingLeft = `${10 + depth * 14}px`;
-    row.dataset.path = entry.path;
-    row.title = entry.path;
-    if (entry.path === currentPath) row.classList.add("active");
-
-    const icon = document.createElement("span");
-    icon.className = "tree-icon";
-
-    const label = document.createElement("span");
-    label.className = "tree-label";
-    label.textContent = entry.name;
-
-    row.append(icon, label);
-    itemWrap.append(row);
-
     if (entry.is_dir) {
+      const itemWrap = document.createElement("div");
+      itemWrap.className = "tree-item";
+
+      const row = document.createElement("div");
+      row.className = "tree-row is-dir";
+      row.style.paddingLeft = `${10 + depth * 14}px`;
+      row.dataset.path = entry.path;
+      row.title = entry.path;
+      if (entry.path === currentPath) row.classList.add("active");
+
+      const icon = document.createElement("span");
+      icon.className = "tree-icon";
+
+      const label = document.createElement("span");
+      label.className = "tree-label";
+      label.textContent = entry.name;
+
+      row.append(icon, label);
+      itemWrap.append(row);
+
       const childrenWrap = document.createElement("div");
       childrenWrap.className = "tree-children";
       const isOpen = expandedDirs.has(entry.path);
@@ -3395,93 +3638,18 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
           { label: "New File…", run: () => promptNewFileIn(entry.path) },
           { label: "New Folder…", run: () => promptNewFolderIn(entry.path) },
           { separator: true },
+          { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
           { label: "Rename…", run: () => promptRenameEntry(entry) },
           { label: "Delete Folder", danger: true, run: () => confirmDeleteEntry(entry) },
           { separator: true },
           buildCopyPathAction(entry.path),
         ]);
       });
-    } else {
-      const isIpynb = entry.name.toLowerCase().endsWith(".ipynb");
-      const isImage = isImagePath(entry.name);
-      const isPdf = isPdfPath(entry.name);
-      const isMedia = isMediaFilename(entry.name);
-      const isSupported = isSupportedFilePath(entry.name);
-      icon.textContent = fileIcon(entry.name);
-      if (!isSupported) {
-        row.classList.add("is-unsupported");
-        row.title = `${entry.path} (nieobsługiwany typ pliku)`;
-      }
-      row.addEventListener("click", () => {
-        if (isIpynb) {
-          void openIpynbImportDialog(entry.path);
-        } else if (isImage || isPdf) {
-          void openFileByPath(entry.path);
-        } else if (isMedia) {
-          insertMediaCellWithFile(entry.path);
-        } else {
-          void openFileByPath(entry.path);
-        }
-      });
-      row.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const parentDir = entry.path.replace(/[\\/][^\\/]+$/, "");
-        const actions: MenuAction[] = [];
-        if (isIpynb) {
-          actions.push(
-            {
-              label: "✨ Import to PhysPy (.ppy)…",
-              run: () => openIpynbImportDialog(entry.path),
-            },
-            { separator: true },
-          );
-        }
-        if (isImage) {
-          actions.push({
-            label: "🖼 Open Image Preview in Tab",
-            run: () => openFileByPath(entry.path),
-          });
-        }
-        if (isPdf) {
-          actions.push({
-            label: "📕 Open PDF in Tab",
-            run: () => openFileByPath(entry.path),
-          });
-        }
-        if (isMedia) {
-          actions.push(
-            {
-              label: "📄 Embed in Notebook as Media Cell",
-              run: () => insertMediaCellWithFile(entry.path),
-            },
-            { separator: true },
-          );
-        }
-        if (!isMedia) {
-          actions.push({
-            label: isIpynb
-              ? "Open Raw JSON in Tab"
-              : isSupported
-                ? "Open in Tab"
-                : "❓ Open as Text in Tab",
-            run: () => openFileByPath(entry.path),
-          });
-        }
-        actions.push(
-          { label: "New File…", run: () => promptNewFileIn(parentDir) },
-          { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
-          { separator: true },
-          { label: "Rename…", run: () => promptRenameEntry(entry) },
-          { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
-          { separator: true },
-          buildCopyPathAction(entry.path),
-        );
-        openContextMenu(e.clientX, e.clientY, actions);
-      });
-    }
 
-    container.append(itemWrap);
+      container.append(itemWrap);
+    } else {
+      appendFileRow(container, entry, depth);
+    }
   }
 
   if (hiddenCount > 0) {
@@ -3494,14 +3662,29 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
 }
 
 fileTreeEl.addEventListener("contextmenu", (e) => {
-  if (e.target !== fileTreeEl || !rootDir) return;
+  if (e.target !== fileTreeEl) return;
   e.preventDefault();
-  openContextMenu(e.clientX, e.clientY, [
-    { label: "New File…", run: () => promptNewFileIn(rootDir!) },
-    { label: "New Folder…", run: () => promptNewFolderIn(rootDir!) },
+  const actions: MenuAction[] = [];
+  if (rootDir) {
+    actions.push(
+      { label: "New File…", run: () => promptNewFileIn(rootDir!) },
+      { label: "New Folder…", run: () => promptNewFolderIn(rootDir!) },
+      { separator: true },
+    );
+  }
+  actions.push(
+    { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
+    { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
+  );
+  const restoreAction = buildRestoreExcludedMenuAction();
+  if (restoreAction) {
+    actions.push(restoreAction);
+  }
+  actions.push(
     { separator: true },
     { label: "Refresh Explorer", run: () => refreshFileTree() },
-  ]);
+  );
+  openContextMenu(e.clientX, e.clientY, actions);
 });
 
 const RECENT_FOLDERS_KEY = "physpy.recentFolders.v1";
@@ -3556,10 +3739,14 @@ async function openWorkspaceFolder(folderPath: string): Promise<void> {
       closeTabsWhere(() => true);
     }
   }
-  rootDir = folderPath;
+  workspaceRoots = [{ path: folderPath, kind: "folder" }];
+  excludedWorkspacePaths = [];
+  hasCustomWorkspaceState = true;
+  syncRootDirFromWorkspace();
   expandedDirs.clear();
   sidebarEl.hidden = false;
   recordRecentFolder(folderPath);
+  saveSessionState();
   await refreshFileTree();
   setStatus(`Opened folder ${folderPath}`);
   const cfg = await applyHierarchicalConfig(folderPath);
@@ -3568,27 +3755,212 @@ async function openWorkspaceFolder(folderPath: string): Promise<void> {
   }
 }
 
+async function addFoldersToWorkspace(): Promise<void> {
+  if (!requireTauri()) return;
+  const picked = await backend.pickWorkspaceFolders(rootDir);
+  if (picked.length === 0) return;
+
+  const wasEmpty = workspaceRoots.length === 0;
+  let addedCount = 0;
+  for (const folderPath of picked) {
+    const res = addWorkspaceRoot(workspaceRoots, { path: folderPath, kind: "folder" });
+    workspaceRoots = res.roots;
+    if (res.added) {
+      addedCount++;
+      expandedDirs.add(folderPath);
+      recordRecentFolder(folderPath);
+    }
+  }
+  if (addedCount === 0) {
+    setStatus("Selected folder(s) already in workspace");
+    return;
+  }
+
+  hasCustomWorkspaceState = true;
+  syncRootDirFromWorkspace();
+  sidebarEl.hidden = false;
+  saveSessionState();
+  await refreshFileTree();
+  setStatus(
+    addedCount === 1
+      ? `Added folder ${pathBasename(picked[0])} to workspace`
+      : `Added ${addedCount} folders to workspace`,
+  );
+
+  if (wasEmpty && rootDir) {
+    const cfg = await applyHierarchicalConfig(rootDir);
+    if (!cfg?.python_path) {
+      await autoSelectWorkspacePython(rootDir);
+    }
+  }
+}
+
+async function addFilesToWorkspace(): Promise<void> {
+  if (!requireTauri()) return;
+  const picked = await backend.pickWorkspaceFiles(rootDir);
+  if (picked.length === 0) return;
+
+  let addedCount = 0;
+  for (const filePath of picked) {
+    const res = addWorkspaceRoot(workspaceRoots, { path: filePath, kind: "file" });
+    workspaceRoots = res.roots;
+    if (res.added) addedCount++;
+  }
+  if (addedCount === 0) {
+    setStatus("Selected file(s) already in workspace");
+    return;
+  }
+
+  hasCustomWorkspaceState = true;
+  syncRootDirFromWorkspace();
+  sidebarEl.hidden = false;
+  saveSessionState();
+  await refreshFileTree();
+  setStatus(
+    addedCount === 1
+      ? `Added file ${pathBasename(picked[0])} to workspace`
+      : `Added ${addedCount} files to workspace`,
+  );
+}
+
+async function removeRootFromWorkspace(root: WorkspaceRoot): Promise<void> {
+  workspaceRoots = removeWorkspaceRoot(workspaceRoots, root.path, root.kind);
+  if (root.kind === "folder") {
+    expandedDirs.delete(root.path);
+  }
+  hasCustomWorkspaceState = true;
+  syncRootDirFromWorkspace();
+  saveSessionState();
+  await refreshFileTree();
+  setStatus(`Removed "${getWorkspaceRootDisplayName(root)}" from workspace`);
+}
+
+async function excludePathFromWorkspace(targetPath: string): Promise<void> {
+  excludedWorkspacePaths = addExcludedPath(excludedWorkspacePaths, targetPath);
+  saveSessionState();
+  await refreshFileTree();
+  setStatus(`Hidden "${pathBasename(targetPath)}" from workspace`);
+}
+
+async function restoreExcludedPathFromWorkspace(targetPath: string): Promise<void> {
+  excludedWorkspacePaths = removeExcludedPath(excludedWorkspacePaths, targetPath);
+  saveSessionState();
+  await refreshFileTree();
+  setStatus(`Restored "${pathBasename(targetPath)}" to workspace`);
+}
+
+async function restoreAllExcludedPathsFromWorkspace(): Promise<void> {
+  excludedWorkspacePaths = [];
+  saveSessionState();
+  await refreshFileTree();
+  setStatus("Restored all hidden items to workspace");
+}
+
+function buildRestoreExcludedMenuAction(): MenuAction | null {
+  if (excludedWorkspacePaths.length === 0) return null;
+  const children: MenuAction[] = excludedWorkspacePaths.map((p) => ({
+    label: `Restore ${pathBasename(p)}`,
+    run: () => void restoreExcludedPathFromWorkspace(p),
+  }));
+  children.push(
+    { separator: true },
+    { label: "Restore All Hidden", run: () => void restoreAllExcludedPathsFromWorkspace() },
+  );
+  return {
+    label: `Hidden in Workspace (${excludedWorkspacePaths.length})`,
+    children,
+  };
+}
+
+async function promptRenameWorkspaceRoot(root: WorkspaceRoot): Promise<void> {
+  const nextName = await openTextPromptDialog({
+    title: "Rename Workspace Label",
+    label: "Display name (leave empty to reset):",
+    defaultValue: root.name ?? "",
+    confirmLabel: "Save",
+  });
+  if (nextName === null) return;
+  workspaceRoots = renameWorkspaceRoot(workspaceRoots, root.path, nextName, root.kind);
+  hasCustomWorkspaceState = true;
+  saveSessionState();
+  await refreshFileTree();
+}
+
 async function refreshFileTree() {
   if (!backend.inTauri) {
     fileTreeEl.innerHTML = `<div class="tree-empty">Browser mode</div>`;
     return;
   }
-  if (!rootDir) {
-    try {
-      rootDir = await backend.initialRootDir();
-    } catch {
-      rootDir = ".";
+  if (workspaceRoots.length === 0 && !hasCustomWorkspaceState) {
+    let initialDir = rootDir;
+    if (!initialDir) {
+      try {
+        initialDir = await backend.initialRootDir();
+      } catch {
+        initialDir = ".";
+      }
     }
+    workspaceRoots = [{ path: initialDir, kind: "folder" }];
   }
+  syncRootDirFromWorkspace();
   if (rootDir && rootDir !== ".") {
     recordRecentFolder(rootDir);
   } else {
     void backend.setRecentFolders(loadRecentFolders());
   }
-  const folderName = rootDir.split(/[\\/]/).filter(Boolean).pop() ?? rootDir;
-  sidebarRootNameEl.textContent = folderName;
-  sidebarRootNameEl.title = rootDir;
-  await renderTreeBranch(fileTreeEl, rootDir, 0);
+
+  if (workspaceRoots.length === 0) {
+    sidebarRootNameEl.textContent = "Workspace";
+    sidebarRootNameEl.title = "Empty workspace";
+    fileTreeEl.innerHTML = "";
+    const emptyWrap = document.createElement("div");
+    emptyWrap.className = "tree-empty-actions";
+    const msg = document.createElement("div");
+    msg.textContent = "No folders or files in workspace.";
+    const btnAddFolder = document.createElement("button");
+    btnAddFolder.type = "button";
+    btnAddFolder.textContent = "+ Add Folder to Workspace…";
+    btnAddFolder.addEventListener("click", () => void addFoldersToWorkspace());
+    const btnAddFile = document.createElement("button");
+    btnAddFile.type = "button";
+    btnAddFile.textContent = "+ Add File to Workspace…";
+    btnAddFile.addEventListener("click", () => void addFilesToWorkspace());
+    emptyWrap.append(msg, btnAddFolder, btnAddFile);
+    fileTreeEl.append(emptyWrap);
+    return;
+  }
+
+  const isSingleFolder =
+    workspaceRoots.length === 1 && workspaceRoots[0].kind === "folder";
+
+  if (isSingleFolder) {
+    const onlyRoot = workspaceRoots[0];
+    sidebarRootNameEl.textContent = getWorkspaceRootDisplayName(onlyRoot);
+    sidebarRootNameEl.title = onlyRoot.path;
+    await renderTreeBranch(fileTreeEl, onlyRoot.path, 0);
+    return;
+  }
+
+  sidebarRootNameEl.textContent = `Workspace (${workspaceRoots.length})`;
+  sidebarRootNameEl.title = workspaceRoots.map((r) => r.path).join("\n");
+  fileTreeEl.innerHTML = "";
+
+  for (const root of workspaceRoots) {
+    if (root.kind === "folder") {
+      appendFolderRootNode(root);
+    } else {
+      appendFileRow(
+        fileTreeEl,
+        {
+          name: pathBasename(root.path),
+          path: root.path,
+          is_dir: false,
+        },
+        0,
+        root,
+      );
+    }
+  }
 }
 
 async function changeRootFolder(): Promise<boolean> {
@@ -7422,6 +7794,19 @@ const wrap = (fn: () => Promise<boolean> | boolean) => () => (void fn(), true);
 
 $("btn-sidebar").addEventListener("click", wrap(toggleSidebar));
 $("btn-collapse-sidebar").addEventListener("click", wrap(toggleSidebar));
+$("btn-add-to-workspace").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const actions: MenuAction[] = [
+    { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
+    { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
+  ];
+  const restoreAction = buildRestoreExcludedMenuAction();
+  if (restoreAction) {
+    actions.push({ separator: true }, restoreAction);
+  }
+  openContextMenu(rect.left, rect.bottom + 4, actions);
+});
 $("btn-change-folder").addEventListener("click", () => void changeRootFolder());
 $("btn-refresh-tree").addEventListener("click", () => void refreshFileTree());
 $("btn-new-tab").addEventListener("click", () => createNewTab());
@@ -9752,11 +10137,43 @@ function renderAiChatFilePickerList(): void {
 async function openAiChatFilePicker(): Promise<void> {
   const picker = $("ai-chat-file-picker");
   picker.hidden = false;
-  if (rootDir && backend.inTauri) {
-    aiChatWorkspaceFilesCache = (await collectWorkspaceTextFiles(
-      rootDir,
-      backend.listDir,
-    )) as backend.DirEntryItem[];
+  if (backend.inTauri && (workspaceRoots.length > 0 || rootDir)) {
+    const shouldExclude = (entryPath: string) => isPathExcluded(excludedWorkspacePaths, entryPath);
+    const fileFilter = (entryName: string) =>
+      !currentConfig?.hide_unsupported_files || isSupportedFilePath(entryName);
+
+    const rootsToScan: WorkspaceRoot[] =
+      workspaceRoots.length > 0
+        ? workspaceRoots
+        : rootDir
+          ? [{ path: rootDir, kind: "folder" }]
+          : [];
+
+    const collected: backend.DirEntryItem[] = [];
+    const seen = new Set<string>();
+
+    for (const root of rootsToScan) {
+      if (shouldExclude(root.path)) continue;
+      if (root.kind === "folder") {
+        const items = (await collectWorkspaceTextFiles(root.path, backend.listDir, {
+          shouldExclude,
+          fileFilter,
+        })) as backend.DirEntryItem[];
+        for (const item of items) {
+          if (!seen.has(item.path)) {
+            seen.add(item.path);
+            collected.push(item);
+          }
+        }
+      } else {
+        const name = pathBasename(root.path);
+        if (isAttachableTextPath(name) && fileFilter(name) && !seen.has(root.path)) {
+          seen.add(root.path);
+          collected.push({ name, path: root.path, is_dir: false });
+        }
+      }
+    }
+    aiChatWorkspaceFilesCache = collected;
   } else {
     aiChatWorkspaceFilesCache = [];
   }
@@ -10514,8 +10931,17 @@ async function initializeAppStartup() {
       const raw = localStorage.getItem("physpy_session");
       if (raw) {
         const session = JSON.parse(raw);
-        if (session.rootDir && typeof session.rootDir === "string") {
-          rootDir = session.rootDir;
+        if (Array.isArray(session.workspaceRoots)) {
+          workspaceRoots = normalizeWorkspaceRoots(session.workspaceRoots, null);
+          hasCustomWorkspaceState = true;
+          syncRootDirFromWorkspace();
+        } else if (session.rootDir && typeof session.rootDir === "string") {
+          workspaceRoots = [{ path: session.rootDir, kind: "folder" }];
+          hasCustomWorkspaceState = true;
+          syncRootDirFromWorkspace();
+        }
+        if (Array.isArray(session.excludedWorkspacePaths)) {
+          excludedWorkspacePaths = normalizeExcludedPaths(session.excludedWorkspacePaths);
         }
         if (Array.isArray(session.fileTabs) && session.fileTabs.length > 0) {
           for (const filePath of session.fileTabs) {

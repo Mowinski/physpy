@@ -209,7 +209,12 @@ export interface DirEntryLike {
 export async function collectWorkspaceTextFiles(
   rootDir: string,
   listDirFn: (dirPath: string) => Promise<DirEntryLike[]>,
-  options: { maxFiles?: number; maxDepth?: number } = {},
+  options: {
+    maxFiles?: number;
+    maxDepth?: number;
+    shouldExclude?: (entryPath: string) => boolean;
+    fileFilter?: (entryName: string) => boolean;
+  } = {},
 ): Promise<DirEntryLike[]> {
   const maxFiles = options.maxFiles ?? 200;
   const maxDepth = options.maxDepth ?? 4;
@@ -217,6 +222,7 @@ export async function collectWorkspaceTextFiles(
 
   async function walk(dir: string, depth: number): Promise<void> {
     if (depth > maxDepth || results.length >= maxFiles) return;
+    if (options.shouldExclude?.(dir)) return;
     let entries: DirEntryLike[];
     try {
       entries = await listDirFn(dir);
@@ -229,10 +235,14 @@ export async function collectWorkspaceTextFiles(
     });
     for (const entry of sorted) {
       if (results.length >= maxFiles) break;
+      if (options.shouldExclude?.(entry.path)) continue;
       if (entry.is_dir) {
         if (entry.name.startsWith(".") || IGNORED_DIRS.has(entry.name)) continue;
         await walk(entry.path, depth + 1);
-      } else if (isAttachableTextPath(entry.name)) {
+      } else if (
+        isAttachableTextPath(entry.name) &&
+        (!options.fileFilter || options.fileFilter(entry.name))
+      ) {
         results.push(entry);
       }
     }

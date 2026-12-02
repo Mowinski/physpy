@@ -244,6 +244,64 @@ body {
   color: #ffffff;
 }
 
+.tree-row.is-workspace-root > .tree-label {
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-root-remove-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.tree-row.is-workspace-root:hover .tree-root-remove-btn,
+.tree-root-remove-btn:focus-visible {
+  opacity: 1;
+}
+
+.tree-root-remove-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.tree-empty-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tree-empty-actions button {
+  align-self: flex-start;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tree-empty-actions button:hover {
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
 .tree-row.is-unsupported .tree-label {
   color: #7f848e;
   font-style: italic;

@@ -454,6 +454,28 @@ export async function pickFolder(defaultDir: string | null = null): Promise<stri
   return typeof dir === "string" ? dir : null;
 }
 
+export async function pickWorkspaceFolders(defaultDir: string | null = null): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: true,
+    defaultPath: defaultDir ?? undefined,
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  return typeof picked === "string" ? [picked] : [];
+}
+
+export async function pickWorkspaceFiles(defaultDir: string | null = null): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: false,
+    defaultPath: defaultDir ?? undefined,
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  return typeof picked === "string" ? [picked] : [];
+}
+
 export async function pickContextFiles(): Promise<string[]> {
   if (!inTauri) return [];
   const picked = await open({
