@@ -36,7 +36,7 @@ import {
   extractVariableDescriptions,
   updateVariableDescriptionInSource,
 } from "./variableDescriptions";
-import { toRelativePath } from "./pathUtils";
+import { getBasename, getParentDir, remapPathPrefix, toRelativePath } from "./pathUtils";
 import {
   type WorkspaceRoot,
   addExcludedPath,
@@ -3282,6 +3282,183 @@ async function promptNewFolderIn(dirPath: string) {
   }
 }
 
+const IS_MAC =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
+const MOD_SYMBOL = IS_MAC ? "⌘" : "Ctrl+";
+const REVEAL_IN_FOLDER_LABEL = IS_MAC
+  ? "Reveal in Finder"
+  : IS_WINDOWS
+    ? "Show in Explorer"
+    : "Open Containing Folder";
+
+interface FileClipboardItem {
+  path: string;
+  isDir: boolean;
+  mode: "copy" | "cut";
+}
+
+let fileClipboard: FileClipboardItem | null = null;
+let selectedTreePath: string | null = null;
+let selectedTreeIsDir = false;
+
+fileTreeEl.tabIndex = 0;
+
+function syncTreeSelectionAndCutClasses() {
+  for (const row of fileTreeEl.querySelectorAll<HTMLElement>(".tree-row")) {
+    const p = row.dataset.path;
+    row.classList.toggle("selected", Boolean(p && p === selectedTreePath));
+    row.classList.toggle("is-cut", Boolean(p && fileClipboard?.mode === "cut" && fileClipboard.path === p));
+  }
+}
+
+function selectTreeEntry(path: string, isDir: boolean, _isRoot = false) {
+  selectedTreePath = path;
+  selectedTreeIsDir = isDir;
+  syncTreeSelectionAndCutClasses();
+}
+
+function remapMovedOrRenamedPath(oldPath: string, newPath: string, isDir: boolean) {
+  for (const t of tabs) {
+    if (t.path) {
+      t.path = remapPathPrefix(t.path, oldPath, newPath, isDir);
+    }
+  }
+  if (currentPath) {
+    currentPath = remapPathPrefix(currentPath, oldPath, newPath, isDir);
+  }
+  if (selectedTreePath) {
+    selectedTreePath = remapPathPrefix(selectedTreePath, oldPath, newPath, isDir);
+  }
+  if (isDir) {
+    const updatedExpanded = new Set<string>();
+    for (const dir of expandedDirs) {
+      updatedExpanded.add(remapPathPrefix(dir, oldPath, newPath, true));
+    }
+    expandedDirs.clear();
+    for (const dir of updatedExpanded) {
+      expandedDirs.add(dir);
+    }
+  }
+  let rootsChanged = false;
+  workspaceRoots = workspaceRoots.map((r) => {
+    const mapped = remapPathPrefix(r.path, oldPath, newPath, isDir);
+    if (mapped !== r.path) {
+      rootsChanged = true;
+      return { ...r, path: mapped };
+    }
+    return r;
+  });
+  if (rootsChanged) {
+    syncRootDirFromWorkspace();
+  }
+}
+
+function copyTreeEntry(path: string, isDir: boolean) {
+  fileClipboard = { path, isDir, mode: "copy" };
+  syncTreeSelectionAndCutClasses();
+  setStatus(`Copied ${getBasename(path)}`);
+}
+
+function cutTreeEntry(path: string, isDir: boolean) {
+  fileClipboard = { path, isDir, mode: "cut" };
+  syncTreeSelectionAndCutClasses();
+  setStatus(`Cut ${getBasename(path)}`);
+}
+
+async function pasteIntoDir(targetDir: string) {
+  if (!fileClipboard) return;
+  const clip = fileClipboard;
+  try {
+    if (clip.mode === "copy") {
+      const destPath = await backend.copyPath(clip.path, targetDir);
+      expandedDirs.add(targetDir);
+      selectedTreePath = destPath;
+      selectedTreeIsDir = clip.isDir;
+      await refreshFileTree();
+      setStatus(`Pasted ${getBasename(destPath)}`);
+    } else {
+      const destPath = await backend.movePath(clip.path, targetDir);
+      fileClipboard = null;
+      remapMovedOrRenamedPath(clip.path, destPath, clip.isDir);
+      expandedDirs.add(targetDir);
+      selectedTreePath = destPath;
+      selectedTreeIsDir = clip.isDir;
+      renderTabsBar();
+      updateTitle();
+      saveSessionState();
+      await refreshFileTree();
+      setStatus(`Moved ${getBasename(destPath)}`);
+    }
+  } catch (e) {
+    setStatus(`Paste failed: ${String(e)}`);
+  }
+}
+
+async function duplicateTreeEntry(path: string, isDir: boolean) {
+  const parentDir = getParentDir(path);
+  if (!parentDir) return;
+  try {
+    const destPath = await backend.copyPath(path, parentDir);
+    const wasFileRoot = !isDir && workspaceRoots.some((r) => r.kind === "file" && r.path === path);
+    if (wasFileRoot) {
+      const res = addWorkspaceRoot(workspaceRoots, { path: destPath, kind: "file" });
+      workspaceRoots = res.roots;
+      syncRootDirFromWorkspace();
+      saveSessionState();
+    }
+    selectedTreePath = destPath;
+    selectedTreeIsDir = isDir;
+    await refreshFileTree();
+    setStatus(`Duplicated to ${getBasename(destPath)}`);
+  } catch (e) {
+    setStatus(`Duplicate failed: ${String(e)}`);
+  }
+}
+
+async function revealPathInFolder(path: string) {
+  try {
+    await backend.revealInFolder(path);
+  } catch (e) {
+    setStatus(`Reveal failed: ${String(e)}`);
+  }
+}
+
+function buildFileOpsMenuActions(
+  targetPath: string,
+  isDir: boolean,
+  targetPasteDir: string,
+): MenuAction[] {
+  return [
+    {
+      label: "Copy",
+      shortcut: `${MOD_SYMBOL}C`,
+      run: () => copyTreeEntry(targetPath, isDir),
+    },
+    {
+      label: "Cut",
+      shortcut: `${MOD_SYMBOL}X`,
+      run: () => cutTreeEntry(targetPath, isDir),
+    },
+    {
+      label: "Paste",
+      shortcut: `${MOD_SYMBOL}V`,
+      disabled: !fileClipboard,
+      run: () => void pasteIntoDir(targetPasteDir),
+    },
+    {
+      label: "Duplicate",
+      run: () => void duplicateTreeEntry(targetPath, isDir),
+    },
+    { separator: true },
+    {
+      label: REVEAL_IN_FOLDER_LABEL,
+      run: () => void revealPathInFolder(targetPath),
+    },
+  ];
+}
+
 async function promptRenameEntry(entry: backend.DirEntryItem) {
   const newName = await openTextPromptDialog({
     title: entry.is_dir ? "Rename Folder" : "Rename File",
@@ -3298,21 +3475,10 @@ async function promptRenameEntry(entry: backend.DirEntryItem) {
   const newPath = parentDir ? `${parentDir}${sep}${newName}` : newName;
   try {
     await backend.renamePath(entry.path, newPath);
-    const oldPrefix = `${entry.path}${sep}`;
-    for (const t of tabs) {
-      if (t.path === entry.path) {
-        t.path = newPath;
-      } else if (entry.is_dir && t.path?.startsWith(oldPrefix)) {
-        t.path = `${newPath}${sep}${t.path.slice(oldPrefix.length)}`;
-      }
-    }
-    if (currentPath === entry.path) {
-      currentPath = newPath;
-    } else if (entry.is_dir && currentPath?.startsWith(oldPrefix)) {
-      currentPath = `${newPath}${sep}${currentPath.slice(oldPrefix.length)}`;
-    }
+    remapMovedOrRenamedPath(entry.path, newPath, entry.is_dir);
     renderTabsBar();
     updateTitle();
+    saveSessionState();
     await refreshFileTree();
     setStatus(`Renamed to ${newName}`);
   } catch (e) {
@@ -3326,6 +3492,11 @@ async function confirmDeleteEntry(entry: backend.DirEntryItem) {
     await backend.deletePath(entry.path);
     const openTab = tabs.find((t) => t.path === entry.path);
     if (openTab) closeTab(openTab.id);
+    if (!entry.is_dir && workspaceRoots.some((r) => r.kind === "file" && r.path === entry.path)) {
+      workspaceRoots = removeWorkspaceRoot(workspaceRoots, entry.path, "file");
+      syncRootDirFromWorkspace();
+      saveSessionState();
+    }
     await refreshFileTree();
     setStatus(`Deleted ${entry.name}`);
   } catch (e) {
@@ -3358,6 +3529,8 @@ function appendFileRow(
   row.dataset.path = entry.path;
   row.title = workspaceRoot?.name ? `${workspaceRoot.name} (${entry.path})` : entry.path;
   if (entry.path === currentPath) row.classList.add("active");
+  if (entry.path === selectedTreePath) row.classList.add("selected");
+  if (fileClipboard?.mode === "cut" && fileClipboard.path === entry.path) row.classList.add("is-cut");
 
   const icon = document.createElement("span");
   icon.className = "tree-icon";
@@ -3393,6 +3566,7 @@ function appendFileRow(
     row.title = `${row.title} (nieobsługiwany typ pliku)`;
   }
   row.addEventListener("click", () => {
+    selectTreeEntry(entry.path, false, Boolean(workspaceRoot));
     if (isIpynb) {
       void openIpynbImportDialog(entry.path);
     } else if (isImage || isPdf) {
@@ -3406,7 +3580,9 @@ function appendFileRow(
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const parentDir = entry.path.replace(/[\\/][^\\/]+$/, "");
+    selectTreeEntry(entry.path, false, Boolean(workspaceRoot));
+    fileTreeEl.focus({ preventScroll: true });
+    const parentDir = getParentDir(entry.path);
     const actions: MenuAction[] = [];
     if (isIpynb) {
       actions.push(
@@ -3450,6 +3626,13 @@ function appendFileRow(
     }
     if (workspaceRoot) {
       actions.push(
+        { label: "New File…", run: () => promptNewFileIn(parentDir) },
+        { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+        { separator: true },
+        ...buildFileOpsMenuActions(entry.path, false, parentDir),
+        { separator: true },
+        { label: "Rename…", run: () => promptRenameEntry(entry) },
+        { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
         { separator: true },
         { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(workspaceRoot) },
         { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(workspaceRoot) },
@@ -3458,6 +3641,8 @@ function appendFileRow(
       actions.push(
         { label: "New File…", run: () => promptNewFileIn(parentDir) },
         { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+        { separator: true },
+        ...buildFileOpsMenuActions(entry.path, false, parentDir),
         { separator: true },
         { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
         { label: "Rename…", run: () => promptRenameEntry(entry) },
@@ -3483,6 +3668,7 @@ function appendFolderRootNode(root: WorkspaceRoot) {
   row.style.paddingLeft = "10px";
   row.dataset.path = root.path;
   row.title = root.name ? `${root.name} (${root.path})` : root.path;
+  if (root.path === selectedTreePath) row.classList.add("selected");
 
   const icon = document.createElement("span");
   icon.className = "tree-icon";
@@ -3529,10 +3715,16 @@ function appendFolderRootNode(root: WorkspaceRoot) {
     }
   };
 
-  row.addEventListener("click", () => void toggleDir());
+  row.addEventListener("click", () => {
+    selectTreeEntry(root.path, true, true);
+    fileTreeEl.focus({ preventScroll: true });
+    void toggleDir();
+  });
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    selectTreeEntry(root.path, true, true);
+    fileTreeEl.focus({ preventScroll: true });
     openContextMenu(e.clientX, e.clientY, [
       {
         label: expandedDirs.has(root.path) ? "Collapse Folder" : "Expand Folder",
@@ -3540,6 +3732,8 @@ function appendFolderRootNode(root: WorkspaceRoot) {
       },
       { label: "New File…", run: () => promptNewFileIn(root.path) },
       { label: "New Folder…", run: () => promptNewFolderIn(root.path) },
+      { separator: true },
+      ...buildFileOpsMenuActions(root.path, true, root.path),
       { separator: true },
       { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(root) },
       { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(root) },
@@ -3601,6 +3795,8 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
       row.dataset.path = entry.path;
       row.title = entry.path;
       if (entry.path === currentPath) row.classList.add("active");
+      if (entry.path === selectedTreePath) row.classList.add("selected");
+      if (fileClipboard?.mode === "cut" && fileClipboard.path === entry.path) row.classList.add("is-cut");
 
       const icon = document.createElement("span");
       icon.className = "tree-icon";
@@ -3636,10 +3832,16 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
         }
       };
 
-      row.addEventListener("click", () => void toggleDir());
+      row.addEventListener("click", () => {
+        selectTreeEntry(entry.path, true, false);
+        fileTreeEl.focus({ preventScroll: true });
+        void toggleDir();
+      });
       row.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        selectTreeEntry(entry.path, true, false);
+        fileTreeEl.focus({ preventScroll: true });
         openContextMenu(e.clientX, e.clientY, [
           {
             label: expandedDirs.has(entry.path) ? "Collapse Folder" : "Expand Folder",
@@ -3647,6 +3849,8 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
           },
           { label: "New File…", run: () => promptNewFileIn(entry.path) },
           { label: "New Folder…", run: () => promptNewFolderIn(entry.path) },
+          { separator: true },
+          ...buildFileOpsMenuActions(entry.path, true, entry.path),
           { separator: true },
           { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
           { label: "Rename…", run: () => promptRenameEntry(entry) },
@@ -3674,11 +3878,22 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
 fileTreeEl.addEventListener("contextmenu", (e) => {
   if (e.target !== fileTreeEl) return;
   e.preventDefault();
+  fileTreeEl.focus({ preventScroll: true });
   const actions: MenuAction[] = [];
   if (rootDir) {
     actions.push(
       { label: "New File…", run: () => promptNewFileIn(rootDir!) },
       { label: "New Folder…", run: () => promptNewFolderIn(rootDir!) },
+      {
+        label: "Paste",
+        shortcut: `${MOD_SYMBOL}V`,
+        disabled: !fileClipboard,
+        run: () => void pasteIntoDir(rootDir!),
+      },
+      {
+        label: REVEAL_IN_FOLDER_LABEL,
+        run: () => void revealPathInFolder(rootDir!),
+      },
       { separator: true },
     );
   }
@@ -3695,6 +3910,44 @@ fileTreeEl.addEventListener("contextmenu", (e) => {
     { label: "Refresh Explorer", run: () => refreshFileTree() },
   );
   openContextMenu(e.clientX, e.clientY, actions);
+});
+
+fileTreeEl.addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key === "c") {
+    if (selectedTreePath) {
+      e.preventDefault();
+      e.stopPropagation();
+      copyTreeEntry(selectedTreePath, selectedTreeIsDir);
+    }
+  } else if (key === "x") {
+    if (selectedTreePath) {
+      e.preventDefault();
+      e.stopPropagation();
+      cutTreeEntry(selectedTreePath, selectedTreeIsDir);
+    }
+  } else if (key === "v") {
+    if (fileClipboard) {
+      const targetDir = selectedTreePath
+        ? selectedTreeIsDir
+          ? selectedTreePath
+          : getParentDir(selectedTreePath)
+        : rootDir;
+      if (targetDir) {
+        e.preventDefault();
+        e.stopPropagation();
+        void pasteIntoDir(targetDir);
+      }
+    }
+  } else if (key === "d") {
+    if (selectedTreePath) {
+      e.preventDefault();
+      e.stopPropagation();
+      void duplicateTreeEntry(selectedTreePath, selectedTreeIsDir);
+    }
+  }
 });
 
 const RECENT_FOLDERS_KEY = "physpy.recentFolders.v1";

@@ -244,6 +244,23 @@ body {
   color: #ffffff;
 }
 
+.tree-row.selected {
+  background: #26394e;
+  color: #ffffff;
+}
+
+.tree-row.active.selected {
+  background: #2c4866;
+}
+
+.tree-row.is-cut {
+  opacity: 0.55;
+}
+
+#file-tree:focus {
+  outline: none;
+}
+
 .tree-row.is-workspace-root > .tree-label {
   font-weight: 600;
   flex: 1;

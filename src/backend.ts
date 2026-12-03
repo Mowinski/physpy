@@ -448,6 +448,15 @@ export const renamePath = (from: string, to: string) => invoke<void>("rename_pat
 
 export const deletePath = (path: string) => invoke<void>("delete_path", { path });
 
+export const copyPath = (from: string, toDir: string) =>
+  invoke<string>("copy_path", { from, toDir });
+
+export const movePath = (from: string, toDir: string) =>
+  invoke<string>("move_path", { from, toDir });
+
+export const revealInFolder = (path: string) =>
+  invoke<void>("reveal_in_folder", { path });
+
 export const listPythonInterpreters = (workspaceDir: string | null) =>
   invoke<PythonListResponse>("list_python_interpreters", { workspaceDir });
 
