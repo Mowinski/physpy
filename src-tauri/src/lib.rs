@@ -2780,6 +2780,8 @@ async fn build_latex(
 
 static RECENT_SUBMENU: OnceLock<Mutex<Option<Submenu<tauri::Wry>>>> = OnceLock::new();
 static RECENT_FOLDERS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static RECENT_PROJECTS_SUBMENU: OnceLock<Mutex<Option<Submenu<tauri::Wry>>>> = OnceLock::new();
+static RECENT_PROJECTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn recent_submenu_mutex() -> &'static Mutex<Option<Submenu<tauri::Wry>>> {
     RECENT_SUBMENU.get_or_init(|| Mutex::new(None))
@@ -2789,11 +2791,29 @@ fn recent_folders_mutex() -> &'static Mutex<Vec<String>> {
     RECENT_FOLDERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn rebuild_recent_submenu(app: &tauri::AppHandle, folders: &[String]) -> Result<(), String> {
-    if let Ok(mut list_guard) = recent_folders_mutex().lock() {
-        *list_guard = folders.to_vec();
+fn recent_projects_submenu_mutex() -> &'static Mutex<Option<Submenu<tauri::Wry>>> {
+    RECENT_PROJECTS_SUBMENU.get_or_init(|| Mutex::new(None))
+}
+
+fn recent_projects_mutex() -> &'static Mutex<Vec<String>> {
+    RECENT_PROJECTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn rebuild_recent_paths_submenu(
+    app: &tauri::AppHandle,
+    submenu_mutex: &Mutex<Option<Submenu<tauri::Wry>>>,
+    list_mutex: &Mutex<Vec<String>>,
+    paths: &[String],
+    empty_id: &str,
+    empty_label: &str,
+    item_prefix: &str,
+    clear_id: &str,
+    clear_label: &str,
+) -> Result<(), String> {
+    if let Ok(mut list_guard) = list_mutex.lock() {
+        *list_guard = paths.to_vec();
     }
-    let guard = recent_submenu_mutex().lock().map_err(|e| e.to_string())?;
+    let guard = submenu_mutex.lock().map_err(|e| e.to_string())?;
     let Some(ref submenu) = *guard else {
         return Ok(());
     };
@@ -2802,8 +2822,8 @@ fn rebuild_recent_submenu(app: &tauri::AppHandle, folders: &[String]) -> Result<
             let _ = submenu.remove(&item);
         }
     }
-    if folders.is_empty() {
-        let empty_item = MenuItemBuilder::with_id("menu_recent_empty", "No Recent Folders")
+    if paths.is_empty() {
+        let empty_item = MenuItemBuilder::with_id(empty_id, empty_label)
             .enabled(false)
             .build(app)
             .map_err(|e| e.to_string())?;
@@ -2811,27 +2831,27 @@ fn rebuild_recent_submenu(app: &tauri::AppHandle, folders: &[String]) -> Result<
         return Ok(());
     }
     let home = home_dir_path();
-    for (idx, folder) in folders.iter().enumerate() {
-        let folder_name = Path::new(folder)
+    for (idx, p) in paths.iter().enumerate() {
+        let item_name = Path::new(p)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| folder.clone());
+            .unwrap_or_else(|| p.clone());
         let display_path = if let Some(ref h) = home {
-            if let Ok(rel) = Path::new(folder).strip_prefix(h) {
+            if let Ok(rel) = Path::new(p).strip_prefix(h) {
                 if rel.as_os_str().is_empty() {
                     "~".to_string()
                 } else {
                     format!("~/{}", rel.to_string_lossy())
                 }
             } else {
-                folder.clone()
+                p.clone()
             }
         } else {
-            folder.clone()
+            p.clone()
         };
-        let label = format!("{folder_name} — {display_path}");
-        let item = MenuItemBuilder::with_id(format!("menu_recent_folder_{idx}"), label)
+        let label = format!("{item_name} — {display_path}");
+        let item = MenuItemBuilder::with_id(format!("{item_prefix}{idx}"), label)
             .build(app)
             .map_err(|e| e.to_string())?;
         let _ = submenu.append(&item);
@@ -2839,16 +2859,52 @@ fn rebuild_recent_submenu(app: &tauri::AppHandle, folders: &[String]) -> Result<
     if let Ok(sep) = PredefinedMenuItem::separator(app) {
         let _ = submenu.append(&sep);
     }
-    let clear_item = MenuItemBuilder::with_id("menu_clear_recent_folders", "Clear Recently Opened")
+    let clear_item = MenuItemBuilder::with_id(clear_id, clear_label)
         .build(app)
         .map_err(|e| e.to_string())?;
     let _ = submenu.append(&clear_item);
     Ok(())
 }
 
+fn rebuild_recent_submenu(app: &tauri::AppHandle, folders: &[String]) -> Result<(), String> {
+    rebuild_recent_paths_submenu(
+        app,
+        recent_submenu_mutex(),
+        recent_folders_mutex(),
+        folders,
+        "menu_recent_empty",
+        "No Recent Folders",
+        "menu_recent_folder_",
+        "menu_clear_recent_folders",
+        "Clear Recently Opened",
+    )
+}
+
+fn rebuild_recent_projects_submenu(
+    app: &tauri::AppHandle,
+    projects: &[String],
+) -> Result<(), String> {
+    rebuild_recent_paths_submenu(
+        app,
+        recent_projects_submenu_mutex(),
+        recent_projects_mutex(),
+        projects,
+        "menu_recent_projects_empty",
+        "No Recent Projects",
+        "menu_recent_project_",
+        "menu_clear_recent_projects",
+        "Clear Recent Projects",
+    )
+}
+
 #[tauri::command]
 fn set_recent_folders(app: tauri::AppHandle, folders: Vec<String>) -> Result<(), String> {
     rebuild_recent_submenu(&app, &folders)
+}
+
+#[tauri::command]
+fn set_recent_projects(app: tauri::AppHandle, projects: Vec<String>) -> Result<(), String> {
+    rebuild_recent_projects_submenu(&app, &projects)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -3547,6 +3603,18 @@ pub fn run() {
                 *guard = Some(recent_submenu.clone());
             }
             let _ = rebuild_recent_submenu(app.handle(), &[]);
+            let open_project_item = MenuItemBuilder::with_id("menu_open_project", "Open Project…")
+                .build(app)?;
+            let recent_projects_submenu = SubmenuBuilder::new(app, "Recent Projects").build()?;
+            if let Ok(mut guard) = recent_projects_submenu_mutex().lock() {
+                *guard = Some(recent_projects_submenu.clone());
+            }
+            let _ = rebuild_recent_projects_submenu(app.handle(), &[]);
+            let save_project_item = MenuItemBuilder::with_id(
+                "menu_save_project",
+                "Save Workspace as Project (.physpy-proj)…",
+            )
+            .build(app)?;
             let save_item = MenuItemBuilder::with_id("menu_save", "Save")
                 .accelerator("CmdOrCtrl+S")
                 .build(app)?;
@@ -3563,6 +3631,10 @@ pub fn run() {
                 .item(&open_file_item)
                 .item(&open_folder_item)
                 .item(&recent_submenu)
+                .separator()
+                .item(&open_project_item)
+                .item(&recent_projects_submenu)
+                .item(&save_project_item)
                 .separator()
                 .item(&save_item)
                 .item(&export_html_item)
@@ -3687,12 +3759,21 @@ pub fn run() {
                         }
                     }
                 }
+            } else if let Some(idx_str) = id.strip_prefix("menu_recent_project_") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let Ok(guard) = recent_projects_mutex().lock() {
+                        if let Some(project) = guard.get(idx) {
+                            let _ = app.emit("menu-open-recent-project", project.clone());
+                        }
+                    }
+                }
             }
             let _ = app.emit("menu-action", id.to_string());
         })
         .invoke_handler(tauri::generate_handler![
             open_external_url,
             set_recent_folders,
+            set_recent_projects,
             format_cells,
             run_cell,
             debug_start_cell,

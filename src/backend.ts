@@ -293,6 +293,47 @@ export async function setRecentFolders(folders: string[]): Promise<void> {
   }
 }
 
+export function onMenuOpenRecentProject(handler: (projectPath: string) => void): void {
+  if (!inTauri) return;
+  void listen<string>("menu-open-recent-project", (event) => {
+    if (event.payload) handler(event.payload);
+  });
+}
+
+export async function setRecentProjects(projects: string[]): Promise<void> {
+  if (!inTauri) return;
+  try {
+    await invoke("set_recent_projects", { projects });
+  } catch (err) {
+    console.warn("set_recent_projects failed:", err);
+  }
+}
+
+export async function pickProjectFile(defaultDir: string | null = null): Promise<string | null> {
+  if (!inTauri) return null;
+  const picked = await open({
+    multiple: false,
+    directory: false,
+    defaultPath: defaultDir ?? undefined,
+    filters: [{ name: "PhysPy Project", extensions: ["physpy-proj"] }],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+export async function pickProjectSavePath(
+  defaultDir: string | null = null,
+  defaultName = "workspace.physpy-proj",
+): Promise<string | null> {
+  if (!inTauri) return null;
+  const baseDir = defaultDir?.trim();
+  const defaultPath = baseDir ? `${baseDir.replace(/[\\/]+$/, "")}/${defaultName}` : defaultName;
+  const picked = await save({
+    defaultPath,
+    filters: [{ name: "PhysPy Project", extensions: ["physpy-proj"] }],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
 export const runCell = (
   source: string,
   path: string | null,

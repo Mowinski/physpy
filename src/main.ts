@@ -52,6 +52,13 @@ import {
   renameWorkspaceRoot,
   resolveRelativeCopyBase,
 } from "./workspaceRoots";
+import {
+  ensureProjectFileExtension,
+  getProjectDisplayName,
+  isProjectFilePath,
+  parseProjectFile,
+  serializeProjectFile,
+} from "./projectFile";
 import { formatWarningLocationLabel } from "./warningUtils";
 import {
   type AiChatContextFile,
@@ -220,7 +227,7 @@ function isPdfPath(path: string | null | undefined): boolean {
 function isSupportedFilePath(path: string | null | undefined): boolean {
   if (!path) return false;
   const lower = path.trim().toLowerCase();
-  return /\.(ppy|py|ipynb|tex|bib|sty|cls|csv|tsv|pdf|png|jpe?g|webp|svg|gif|bmp|ico|md|txt|json|toml|ya?ml)$/.test(
+  return /\.(ppy|py|ipynb|tex|bib|sty|cls|csv|tsv|pdf|png|jpe?g|webp|svg|gif|bmp|ico|md|txt|json|toml|ya?ml|physpy-proj)$/.test(
     lower,
   );
 }
@@ -241,6 +248,7 @@ let currentPath: string | null = null;
 let rootDir: string | null = null;
 let workspaceRoots: WorkspaceRoot[] = [];
 let excludedWorkspacePaths: string[] = [];
+let activeProjectPath: string | null = null;
 let hasCustomWorkspaceState = false;
 let dirty = false;
 let sessionRuntimeExports: Record<string, string> = {};
@@ -890,6 +898,7 @@ function saveSessionState() {
       rootDir,
       workspaceRoots,
       excludedWorkspacePaths,
+      activeProjectPath,
       fileTabs,
       activePath,
     };
@@ -3105,6 +3114,7 @@ function fileIcon(name: string): string {
   if (/\.(png|jpe?g|webp|svg|gif)$/.test(lower)) return "🖼";
   if (lower.endsWith(".md") || lower.endsWith(".txt")) return "📄";
   if (lower.endsWith(".json") || lower.endsWith(".toml") || lower.endsWith(".yaml") || lower.endsWith(".yml")) return "⚙";
+  if (lower.endsWith(".physpy-proj")) return "🗂";
   return "❓";
 }
 
@@ -3723,6 +3733,42 @@ function clearRecentFolders(): void {
   saveRecentFolders([]);
 }
 
+const RECENT_PROJECTS_KEY = "physpy.recentProjects.v1";
+const MAX_RECENT_PROJECTS = 10;
+
+function loadRecentProjects(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentProjects(projects: string[]): void {
+  try {
+    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(projects));
+  } catch {
+    // ignore storage errors
+  }
+  void backend.setRecentProjects(projects);
+}
+
+function recordRecentProject(projectPath: string): void {
+  const trimmed = projectPath.trim();
+  if (!trimmed) return;
+  const existing = loadRecentProjects().filter((p) => p !== trimmed);
+  const next = [trimmed, ...existing].slice(0, MAX_RECENT_PROJECTS);
+  saveRecentProjects(next);
+}
+
+function clearRecentProjects(): void {
+  saveRecentProjects([]);
+}
+
 async function openWorkspaceFolder(folderPath: string): Promise<void> {
   if (tabs.length > 0 && folderPath !== rootDir) {
     const folderName = folderPath.split(/[\\/]/).filter(Boolean).pop() ?? folderPath;
@@ -3741,6 +3787,7 @@ async function openWorkspaceFolder(folderPath: string): Promise<void> {
   }
   workspaceRoots = [{ path: folderPath, kind: "folder" }];
   excludedWorkspacePaths = [];
+  activeProjectPath = null;
   hasCustomWorkspaceState = true;
   syncRootDirFromWorkspace();
   expandedDirs.clear();
@@ -3886,6 +3933,125 @@ async function promptRenameWorkspaceRoot(root: WorkspaceRoot): Promise<void> {
   await refreshFileTree();
 }
 
+async function saveWorkspaceAsProject(): Promise<void> {
+  if (!requireTauri()) return;
+  saveActiveTabSnapshot();
+  const defaultName = activeProjectPath ? pathBasename(activeProjectPath) : "workspace.physpy-proj";
+  const picked = await backend.pickProjectSavePath(rootDir, defaultName);
+  if (!picked) return;
+  const targetPath = ensureProjectFileExtension(picked);
+  const fileTabs = tabs
+    .filter((t) => t.kind !== "settings" && t.path)
+    .map((t) => t.path!);
+  const active = activeTab();
+  const activeTabPath = active && active.kind !== "settings" ? active.path : null;
+
+  const content = serializeProjectFile({
+    roots: workspaceRoots,
+    excludedPaths: excludedWorkspacePaths,
+    pythonPath: activeInterpreterPath,
+    constants: getConstantOverrides(),
+    tabs: fileTabs,
+    activeTabPath,
+  });
+
+  try {
+    await backend.writeFileByPath(targetPath, content);
+    activeProjectPath = targetPath;
+    recordRecentProject(targetPath);
+    saveSessionState();
+    await refreshFileTree();
+    setStatus(`Saved project ${targetPath}`);
+  } catch (e) {
+    setStatus(`Failed to save project: ${String(e)}`);
+  }
+}
+
+async function openProjectFile(projectPath: string): Promise<void> {
+  if (!requireTauri()) return;
+  let project;
+  try {
+    const raw = await backend.readFileByPath(projectPath);
+    project = parseProjectFile(raw);
+  } catch (e) {
+    setStatus(`Failed to open project ${projectPath}: ${String(e)}`);
+    return;
+  }
+
+  const projectLabel = getProjectDisplayName(projectPath, project);
+  if (tabs.length > 0) {
+    const hasDirty = tabs.some((t) => t.dirty);
+    const shouldCloseTabs = await openConfirmDialog({
+      title: "Open Project",
+      message: hasDirty
+        ? `Close currently open tabs before opening project "${projectLabel}"? Unsaved changes will be lost.`
+        : `Close currently open tabs before opening project "${projectLabel}"?`,
+      confirmLabel: "Close Tabs",
+      cancelLabel: "Keep Tabs",
+    });
+    if (shouldCloseTabs) {
+      closeTabsWhere(() => true);
+    }
+  }
+
+  workspaceRoots = project.roots;
+  excludedWorkspacePaths = project.excludedPaths ?? [];
+  activeProjectPath = projectPath;
+  hasCustomWorkspaceState = true;
+  syncRootDirFromWorkspace();
+  expandedDirs.clear();
+  for (const r of workspaceRoots) {
+    if (r.kind === "folder") {
+      expandedDirs.add(r.path);
+    }
+  }
+  sidebarEl.hidden = false;
+  recordRecentProject(projectPath);
+  saveSessionState();
+  await refreshFileTree();
+
+  await applyHierarchicalConfig(rootDir);
+  if (project.constants) {
+    applyConstantOverridesEverywhere(project.constants, true);
+  }
+
+  if (project.pythonPath) {
+    try {
+      const info = await backend.setPythonInterpreter(project.pythonPath);
+      updateActiveInterpreterUI(info);
+    } catch {
+      setStatus(`Opened project "${projectLabel}" (interpreter not found: ${project.pythonPath})`);
+    }
+  } else if (rootDir) {
+    await autoSelectWorkspacePython(rootDir);
+  }
+
+  for (const tabPath of project.tabs) {
+    try {
+      await openFileByPath(tabPath, { skipUnsupportedConfirm: true });
+    } catch {
+      // Ignore missing files from project
+    }
+  }
+  if (project.activeTabPath) {
+    const targetTab = tabs.find((t) => t.path === project.activeTabPath);
+    if (targetTab) {
+      switchToTab(targetTab.id);
+    }
+  }
+
+  saveSessionState();
+  setStatus(`Opened project "${projectLabel}"`);
+}
+
+async function openProjectDialog(): Promise<void> {
+  if (!requireTauri()) return;
+  const picked = await backend.pickProjectFile(rootDir);
+  if (picked) {
+    await openProjectFile(picked);
+  }
+}
+
 async function refreshFileTree() {
   if (!backend.inTauri) {
     fileTreeEl.innerHTML = `<div class="tree-empty">Browser mode</div>`;
@@ -3908,6 +4074,7 @@ async function refreshFileTree() {
   } else {
     void backend.setRecentFolders(loadRecentFolders());
   }
+  void backend.setRecentProjects(loadRecentProjects());
 
   if (workspaceRoots.length === 0) {
     sidebarRootNameEl.textContent = "Workspace";
@@ -3935,14 +4102,22 @@ async function refreshFileTree() {
 
   if (isSingleFolder) {
     const onlyRoot = workspaceRoots[0];
-    sidebarRootNameEl.textContent = getWorkspaceRootDisplayName(onlyRoot);
-    sidebarRootNameEl.title = onlyRoot.path;
+    sidebarRootNameEl.textContent = activeProjectPath
+      ? `🗂 ${getProjectDisplayName(activeProjectPath)}`
+      : getWorkspaceRootDisplayName(onlyRoot);
+    sidebarRootNameEl.title = activeProjectPath
+      ? `${activeProjectPath}\n${onlyRoot.path}`
+      : onlyRoot.path;
     await renderTreeBranch(fileTreeEl, onlyRoot.path, 0);
     return;
   }
 
-  sidebarRootNameEl.textContent = `Workspace (${workspaceRoots.length})`;
-  sidebarRootNameEl.title = workspaceRoots.map((r) => r.path).join("\n");
+  sidebarRootNameEl.textContent = activeProjectPath
+    ? `🗂 ${getProjectDisplayName(activeProjectPath)}`
+    : `Workspace (${workspaceRoots.length})`;
+  sidebarRootNameEl.title = activeProjectPath
+    ? `${activeProjectPath}\n${workspaceRoots.map((r) => r.path).join("\n")}`
+    : workspaceRoots.map((r) => r.path).join("\n");
   fileTreeEl.innerHTML = "";
 
   for (const root of workspaceRoots) {
@@ -3983,6 +4158,10 @@ async function openFileByPath(
   }
   if (/\.physpy[\\/]config\.ya?ml$/i.test(path)) {
     openSettingsTab("global");
+    return;
+  }
+  if (isProjectFilePath(path)) {
+    await openProjectFile(path);
     return;
   }
   const existing = tabs.find((t) => t.path === path);
@@ -7800,6 +7979,9 @@ $("btn-add-to-workspace").addEventListener("click", (e) => {
   const actions: MenuAction[] = [
     { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
     { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
+    { separator: true },
+    { label: "Open Project…", run: () => void openProjectDialog() },
+    { label: "Save Workspace as Project…", run: () => void saveWorkspaceAsProject() },
   ];
   const restoreAction = buildRestoreExcludedMenuAction();
   if (restoreAction) {
@@ -7853,6 +8035,10 @@ backend.onMenuOpenRecentFolder((folderPath) => {
   void openWorkspaceFolder(folderPath);
 });
 
+backend.onMenuOpenRecentProject((projectPath) => {
+  void openProjectFile(projectPath);
+});
+
 backend.onMenuAction((actionId) => {
   if (actionId === "menu_new_tab") {
     createNewTab();
@@ -7863,6 +8049,13 @@ backend.onMenuAction((actionId) => {
   } else if (actionId === "menu_clear_recent_folders") {
     clearRecentFolders();
     setStatus("Cleared recently opened folders");
+  } else if (actionId === "menu_open_project") {
+    void openProjectDialog();
+  } else if (actionId === "menu_save_project") {
+    void saveWorkspaceAsProject();
+  } else if (actionId === "menu_clear_recent_projects") {
+    clearRecentProjects();
+    setStatus("Cleared recent projects");
   } else if (actionId === "menu_save") {
     void saveFile();
   } else if (actionId === "menu_export_html") {
@@ -10942,6 +11135,9 @@ async function initializeAppStartup() {
         }
         if (Array.isArray(session.excludedWorkspacePaths)) {
           excludedWorkspacePaths = normalizeExcludedPaths(session.excludedWorkspacePaths);
+        }
+        if (typeof session.activeProjectPath === "string" && session.activeProjectPath.trim()) {
+          activeProjectPath = session.activeProjectPath.trim();
         }
         if (Array.isArray(session.fileTabs) && session.fileTabs.length > 0) {
           for (const filePath of session.fileTabs) {
