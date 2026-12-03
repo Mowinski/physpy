@@ -2839,11 +2839,13 @@ fn build_latex_command(
 
     if chosen_engine == "latexmk" {
         cmd.arg("-pdf")
+            .arg("-synctex=1")
             .arg("-interaction=nonstopmode")
             .arg("-halt-on-error")
             .arg("-file-line-error");
     } else {
-        cmd.arg("-interaction=nonstopmode")
+        cmd.arg("-synctex=1")
+            .arg("-interaction=nonstopmode")
             .arg("-halt-on-error")
             .arg("-file-line-error");
     }
@@ -2973,6 +2975,258 @@ async fn build_latex(
             pdf_path,
             resolved_target: resolved.to_string_lossy().into_owned(),
         })
+    })
+    .await
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct SynctexInverseResult {
+    tex_file: String,
+    line: u32,
+    column: i32,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct SynctexForwardResult {
+    page: u32,
+    x: f64,
+    y: f64,
+    h: f64,
+    v: f64,
+    width: f64,
+    height: f64,
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::RootDir | Component::Prefix(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn normalize_synctex_input_path(raw: &str, work_dir: &Path) -> String {
+    let p = Path::new(raw.trim());
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        work_dir.join(p)
+    };
+    let cleaned = normalize_lexical_path(&joined);
+    let cleaned_str = cleaned.to_string_lossy().into_owned();
+    #[cfg(target_os = "macos")]
+    {
+        let wd_str = work_dir.to_string_lossy();
+        if wd_str.starts_with("/var/") && cleaned_str.starts_with("/private/var/") {
+            return cleaned_str.replacen("/private", "", 1);
+        }
+        if wd_str.starts_with("/tmp/") && cleaned_str.starts_with("/private/tmp/") {
+            return cleaned_str.replacen("/private", "", 1);
+        }
+    }
+    cleaned_str
+}
+
+fn parse_synctex_edit_output(stdout: &str, work_dir: &Path) -> Option<SynctexInverseResult> {
+    let mut in_block = false;
+    let mut input: Option<String> = None;
+    let mut line: Option<u32> = None;
+    let mut column: i32 = -1;
+
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed == "SyncTeX result begin" {
+            in_block = true;
+            continue;
+        }
+        if trimmed == "SyncTeX result end" {
+            break;
+        }
+        if !in_block {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("Input:") {
+            let v = val.trim();
+            if !v.is_empty() {
+                input = Some(normalize_synctex_input_path(v, work_dir));
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Line:") {
+            if let Ok(n) = val.trim().parse::<u32>() {
+                if n > 0 {
+                    line = Some(n);
+                }
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Column:") {
+            if let Ok(c) = val.trim().parse::<i32>() {
+                column = c;
+            }
+        }
+    }
+
+    Some(SynctexInverseResult {
+        tex_file: input?,
+        line: line?,
+        column,
+    })
+}
+
+fn parse_synctex_view_output(stdout: &str) -> Option<SynctexForwardResult> {
+    let mut in_block = false;
+    let mut page: Option<u32> = None;
+    let mut x: Option<f64> = None;
+    let mut y: Option<f64> = None;
+    let mut h: Option<f64> = None;
+    let mut v: Option<f64> = None;
+    let mut width: Option<f64> = None;
+    let mut height: Option<f64> = None;
+
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed == "SyncTeX result begin" {
+            in_block = true;
+            continue;
+        }
+        if trimmed == "SyncTeX result end" {
+            break;
+        }
+        if !in_block {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("Page:") {
+            // If we already parsed a complete first record, stop at the second record
+            if page.is_some() && x.is_some() && y.is_some() {
+                break;
+            }
+            page = val.trim().parse::<u32>().ok().filter(|&p| p > 0);
+        } else if let Some(val) = trimmed.strip_prefix("x:") {
+            x = val.trim().parse::<f64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("y:") {
+            y = val.trim().parse::<f64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("h:") {
+            h = val.trim().parse::<f64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("v:") {
+            v = val.trim().parse::<f64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("W:") {
+            width = val.trim().parse::<f64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("H:") {
+            height = val.trim().parse::<f64>().ok();
+        }
+    }
+
+    let px = x?;
+    let py = y?;
+    Some(SynctexForwardResult {
+        page: page?,
+        x: px,
+        y: py,
+        h: h.unwrap_or(px),
+        v: v.unwrap_or(py),
+        width: width.unwrap_or(0.0),
+        height: height.unwrap_or(0.0),
+    })
+}
+
+fn has_synctex_file_for_pdf(pdf_path: &Path) -> bool {
+    let synctex_gz = pdf_path.with_extension("synctex.gz");
+    let synctex_plain = pdf_path.with_extension("synctex");
+    synctex_gz.is_file() || synctex_plain.is_file()
+}
+
+fn synctex_augmented_path() -> String {
+    let current_path_env = std::env::var("PATH").unwrap_or_default();
+    format!("/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:{current_path_env}")
+}
+
+#[tauri::command]
+async fn synctex_inverse_search(
+    pdf_path: String,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<Option<SynctexInverseResult>, String> {
+    blocking(move || {
+        let pdf = PathBuf::from(pdf_path.trim());
+        if !pdf.is_file() {
+            return Ok(None);
+        }
+        if !has_synctex_file_for_pdf(&pdf) {
+            return Ok(None);
+        }
+        let work_dir = pdf
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let bin_path = resolve_latex_binary("synctex");
+        let spec = format!("{}:{:.2}:{:.2}:{}", page.max(1), x, y, pdf.display());
+        let output = Command::new(&bin_path)
+            .arg("edit")
+            .arg("-o")
+            .arg(&spec)
+            .current_dir(&work_dir)
+            .env("PATH", synctex_augmented_path())
+            .output()
+            .map_err(|e| format!("Failed to run 'synctex' ({}): {e}", bin_path.display()))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_synctex_edit_output(&stdout, &work_dir))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn synctex_forward_search(
+    pdf_path: String,
+    tex_file: String,
+    line: u32,
+    column: Option<u32>,
+    page_hint: Option<u32>,
+) -> Result<Option<SynctexForwardResult>, String> {
+    blocking(move || {
+        let pdf = PathBuf::from(pdf_path.trim());
+        if !pdf.is_file() {
+            return Ok(None);
+        }
+        if !has_synctex_file_for_pdf(&pdf) {
+            return Ok(None);
+        }
+        let work_dir = pdf
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let bin_path = resolve_latex_binary("synctex");
+        let col = column.unwrap_or(0);
+        let input_spec = match page_hint.filter(|&p| p > 0) {
+            Some(p) => format!("{}:{}:{}:{}", line.max(1), col, p, tex_file.trim()),
+            None => format!("{}:{}:{}", line.max(1), col, tex_file.trim()),
+        };
+        let output = Command::new(&bin_path)
+            .arg("view")
+            .arg("-i")
+            .arg(&input_spec)
+            .arg("-o")
+            .arg(&pdf)
+            .current_dir(&work_dir)
+            .env("PATH", synctex_augmented_path())
+            .output()
+            .map_err(|e| format!("Failed to run 'synctex' ({}): {e}", bin_path.display()))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_synctex_view_output(&stdout))
     })
     .await
 }
@@ -4021,7 +4275,9 @@ pub fn run() {
             resolve_venv,
             compute_relative_path,
             build_latex,
-            clean_latex
+            clean_latex,
+            synctex_inverse_search,
+            synctex_forward_search
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -4391,5 +4647,93 @@ ai:
         assert!(reveal_in_folder(tmp.join("does_not_exist.ppy").to_string_lossy().into_owned()).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_latex_command_includes_synctex_flag() {
+        for engine in ["pdflatex", "xelatex", "lualatex", "latexmk"] {
+            let cmd = build_latex_command(
+                Path::new(engine),
+                Path::new("/tmp"),
+                "/usr/bin",
+                engine,
+                "main.tex",
+                None,
+            );
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                args.contains(&"-synctex=1".to_string()),
+                "engine {engine} missing -synctex=1: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_synctex_edit_output_parses_and_normalizes_paths() {
+        let work_dir = Path::new("/Users/test/project");
+        let stdout = "\
+This is SyncTeX command line utility, version 1.5
+SyncTeX result begin
+Output:/Users/test/project/main.pdf
+Input:/Users/test/project/./chapters/intro.tex
+Line:42
+Column:7
+Offset:0
+Context:
+SyncTeX result end
+";
+        let res = parse_synctex_edit_output(stdout, work_dir).expect("should parse");
+        assert_eq!(res.tex_file, "/Users/test/project/chapters/intro.tex");
+        assert_eq!(res.line, 42);
+        assert_eq!(res.column, 7);
+
+        // Relative path is resolved against work_dir
+        let rel_stdout = "\
+SyncTeX result begin
+Input:sub.tex
+Line:10
+Column:-1
+SyncTeX result end
+";
+        let rel_res = parse_synctex_edit_output(rel_stdout, work_dir).expect("should parse rel");
+        assert_eq!(rel_res.tex_file, "/Users/test/project/sub.tex");
+        assert_eq!(rel_res.line, 10);
+        assert_eq!(rel_res.column, -1);
+
+        // Empty or missing result returns None
+        assert!(parse_synctex_edit_output("SyncTeX result begin\nSyncTeX result end\n", work_dir).is_none());
+    }
+
+    #[test]
+    fn parse_synctex_view_output_parses_first_record() {
+        let stdout = "\
+This is SyncTeX command line utility, version 1.5
+SyncTeX result begin
+Output:/Users/test/project/main.pdf
+Page:3
+x:171.125
+y:245.5
+h:133.75
+v:245.5
+W:343.7
+H:12.4
+Page:4
+x:100.0
+y:100.0
+SyncTeX result end
+";
+        let res = parse_synctex_view_output(stdout).expect("should parse");
+        assert_eq!(res.page, 3);
+        assert!((res.x - 171.125).abs() < 1e-6);
+        assert!((res.y - 245.5).abs() < 1e-6);
+        assert!((res.h - 133.75).abs() < 1e-6);
+        assert!((res.v - 245.5).abs() < 1e-6);
+        assert!((res.width - 343.7).abs() < 1e-6);
+        assert!((res.height - 12.4).abs() < 1e-6);
+
+        assert!(parse_synctex_view_output("SyncTeX result begin\nSyncTeX result end\n").is_none());
     }
 }

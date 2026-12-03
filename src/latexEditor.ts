@@ -1,16 +1,21 @@
 import { type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
 import { StreamLanguage, indentUnit } from "@codemirror/language";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { findHighlightField } from "./editor/findHighlight";
-import { EditorView, keymap } from "@codemirror/view";
+import { Decoration, EditorView, keymap, type DecorationSet } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import * as backend from "./backend";
 import { SYMBOLS } from "./editor/symbols";
 import { parseLatexLog, type LatexLogEntry } from "./latexLogParser";
+import {
+  extractPdfClickCoordinates,
+  pathsMatch,
+  scrollToAndHighlightSynctexTarget,
+} from "./synctexUtils";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -305,7 +310,32 @@ export interface LatexEditorOptions {
   onSave: () => Promise<void> | void;
   onBlur?: () => void;
   setStatus: (msg: string) => void;
+  onOpenTexLocation?: (texFile: string, line: number, column?: number) => void | Promise<void>;
 }
+
+const setSynctexHighlightLine = StateEffect.define<number | null>();
+
+const synctexHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(setSynctexHighlightLine)) {
+        const lineNum = eff.value;
+        if (lineNum === null || lineNum < 1 || lineNum > tr.state.doc.lines) {
+          return Decoration.none;
+        }
+        const line = tr.state.doc.line(lineNum);
+        return Decoration.set([
+          Decoration.line({ class: "cm-synctex-highlight" }).range(line.from),
+        ]);
+      }
+    }
+    return tr.docChanged ? decos.map(tr.changes) : decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface StoredLatexConfig {
   buildOnSave: boolean;
@@ -339,6 +369,7 @@ export class LatexEditorController {
   private readonly btnBuild: HTMLButtonElement;
   private readonly btnClean: HTMLButtonElement;
   private readonly btnToggleWrap: HTMLButtonElement;
+  private readonly btnJumpToPdf: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
   private readonly btnSave: HTMLButtonElement;
@@ -367,6 +398,7 @@ export class LatexEditorController {
   private lastPdfLabel = "";
   private lastRenderedTarget = "";
   private pdfRenderSeq = 0;
+  private synctexHighlightTimer: number | undefined;
 
   constructor(opts: LatexEditorOptions) {
     this.opts = opts;
@@ -536,6 +568,12 @@ export class LatexEditorController {
     this.btnTogglePdf.textContent = "📄 PDF Preview";
     this.btnTogglePdf.title = "Toggle live PDF preview pane";
 
+    this.btnJumpToPdf = document.createElement("button");
+    this.btnJumpToPdf.type = "button";
+    this.btnJumpToPdf.className = "latex-small-btn";
+    this.btnJumpToPdf.textContent = "↗ Jump to PDF";
+    this.btnJumpToPdf.title = "Jump from cursor line to PDF (SyncTeX Forward Search, Cmd+Shift+J)";
+
     this.btnToggleLog = document.createElement("button");
     this.btnToggleLog.type = "button";
     this.btnToggleLog.className = "latex-small-btn";
@@ -556,6 +594,7 @@ export class LatexEditorController {
       this.buildBadgeEl,
       spacer,
       this.btnToggleWrap,
+      this.btnJumpToPdf,
       this.btnTogglePdf,
       this.btnToggleLog,
       this.btnSave,
@@ -698,6 +737,14 @@ export class LatexEditorController {
           },
           preventDefault: true,
         },
+        {
+          key: "Mod-Shift-j",
+          run: () => {
+            void this.jumpToPdfFromCursor();
+            return true;
+          },
+          preventDefault: true,
+        },
       ]),
       basicSetup,
       keymap.of([indentWithTab]),
@@ -706,6 +753,7 @@ export class LatexEditorController {
       latexStreamLanguage,
       EditorState.languageData.of(() => [{ autocomplete: latexCompletionSource }]),
       findHighlightField,
+      synctexHighlightField,
       oneDark,
       EditorView.domEventHandlers({
         blur: () => {
@@ -853,6 +901,21 @@ export class LatexEditorController {
       this.pdfPane.hidden = !this.pdfPane.hidden;
       this.btnTogglePdf.classList.toggle("is-active", !this.pdfPane.hidden);
       this.saveStoredConfig();
+    });
+
+    this.btnJumpToPdf.addEventListener("click", () => {
+      void this.jumpToPdfFromCursor();
+    });
+
+    this.pdfScrollEl.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        void this.handlePdfSynctexClick(e);
+      }
+    });
+    this.pdfScrollEl.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      void this.handlePdfSynctexClick(e);
     });
 
     this.btnToggleLog.addEventListener("click", () => {
@@ -1087,6 +1150,7 @@ export class LatexEditorController {
 
         const existingWrap = existingWraps[pageNum - 1];
         if (existingWrap) {
+          existingWrap.dataset.page = String(pageNum);
           existingWrap.style.width = `${cssWidth}px`;
           existingWrap.style.height = `${cssHeight}px`;
           const oldCanvas = existingWrap.querySelector("canvas");
@@ -1098,6 +1162,7 @@ export class LatexEditorController {
         } else {
           const wrap = document.createElement("div");
           wrap.className = "latex-pdf-page-wrap";
+          wrap.dataset.page = String(pageNum);
           wrap.style.width = `${cssWidth}px`;
           wrap.style.height = `${cssHeight}px`;
           wrap.append(offCanvas);
@@ -1236,6 +1301,96 @@ export class LatexEditorController {
       effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
     });
     this.editorView.focus();
+  }
+
+  public jumpToLineAndHighlight(lineNum: number): void {
+    const doc = this.editorView.state.doc;
+    if (lineNum < 1 || lineNum > doc.lines) return;
+    const lineInfo = doc.line(lineNum);
+    window.clearTimeout(this.synctexHighlightTimer);
+    this.editorView.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: [
+        EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+        setSynctexHighlightLine.of(lineNum),
+      ],
+    });
+    this.editorView.focus();
+    this.synctexHighlightTimer = window.setTimeout(() => {
+      this.editorView.dispatch({ effects: setSynctexHighlightLine.of(null) });
+    }, 1600);
+  }
+
+  private async handlePdfSynctexClick(event: MouseEvent): Promise<void> {
+    if (!backend.inTauri) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    if (!target) return;
+    const pdfPath = this.resolveOutputPdfPath(target);
+    const hit = extractPdfClickCoordinates(event, ".latex-pdf-page-wrap", this.pdfScale);
+    if (!hit) return;
+
+    try {
+      const res = await backend.synctexInverseSearch(pdfPath, hit.page, hit.x, hit.y);
+      if (!res) {
+        this.opts.setStatus("SyncTeX: no source location found (rebuild PDF with SyncTeX enabled).");
+        return;
+      }
+      const name = res.texFile.split(/[\\/]/).pop() ?? res.texFile;
+      this.opts.setStatus(`SyncTeX → ${name}:${res.line}`);
+      if (pathsMatch(res.texFile, this.currentFilePath)) {
+        this.jumpToLineAndHighlight(res.line);
+      } else if (this.opts.onOpenTexLocation) {
+        await this.opts.onOpenTexLocation(res.texFile, res.line, res.column);
+      }
+    } catch (err) {
+      this.opts.setStatus(`SyncTeX error: ${String(err)}`);
+    }
+  }
+
+  public async jumpToPdfFromCursor(): Promise<void> {
+    if (!backend.inTauri) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    const texFile = this.currentFilePath ?? target;
+    if (!target || !texFile) {
+      this.opts.setStatus("Open or save a .tex file first.");
+      return;
+    }
+
+    const pdfPath = this.resolveOutputPdfPath(target);
+    const head = this.editorView.state.selection.main.head;
+    const lineInfo = this.editorView.state.doc.lineAt(head);
+    const col = head - lineInfo.from + 1;
+
+    try {
+      const res = await backend.synctexForwardSearch(pdfPath, texFile, lineInfo.number, col);
+      if (!res) {
+        this.opts.setStatus("SyncTeX: no PDF location found (build PDF first).");
+        return;
+      }
+
+      if (this.pdfPane.hidden) {
+        this.pdfPane.hidden = false;
+        this.btnTogglePdf.classList.add("is-active");
+        this.saveStoredConfig();
+      }
+      if (!this.lastPdfBytes) {
+        await this.tryLoadExistingPdfPreview();
+      }
+
+      const ok = scrollToAndHighlightSynctexTarget(
+        this.pdfScrollEl,
+        ".latex-pdf-page-wrap",
+        res,
+        this.pdfScale,
+      );
+      if (ok) {
+        this.opts.setStatus(`SyncTeX → page ${res.page}`);
+      } else {
+        this.opts.setStatus(`SyncTeX → page ${res.page} (PDF not yet rendered)`);
+      }
+    } catch (err) {
+      this.opts.setStatus(`SyncTeX forward search error: ${String(err)}`);
+    }
   }
 
   private renderBuildLog(rawLog: string, failed: boolean): void {

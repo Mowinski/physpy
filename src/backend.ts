@@ -148,6 +148,22 @@ export interface LatexCleanResult {
   resolved_target: string;
 }
 
+export interface SynctexInverseResult {
+  texFile: string;
+  line: number;
+  column: number;
+}
+
+export interface SynctexForwardResult {
+  page: number;
+  x: number;
+  y: number;
+  h: number;
+  v: number;
+  width: number;
+  height: number;
+}
+
 export interface AiAssistResult {
   code: string;
   explanation?: string;
@@ -705,6 +721,34 @@ export const cleanLatex = (
     targetPath,
     baseDir: baseDir ?? null,
     outputName: outputName?.trim() || null,
+  });
+
+export const synctexInverseSearch = (
+  pdfPath: string,
+  page: number,
+  x: number,
+  y: number,
+) =>
+  invoke<SynctexInverseResult | null>("synctex_inverse_search", {
+    pdfPath,
+    page,
+    x,
+    y,
+  });
+
+export const synctexForwardSearch = (
+  pdfPath: string,
+  texFile: string,
+  line: number,
+  column?: number,
+  pageHint?: number,
+) =>
+  invoke<SynctexForwardResult | null>("synctex_forward_search", {
+    pdfPath,
+    texFile,
+    line,
+    column: column ?? null,
+    pageHint: pageHint ?? null,
   });
 
 export async function pickLatexTargetFile(defaultDir?: string | null): Promise<string | null> {
