@@ -728,12 +728,14 @@ export const synctexInverseSearch = (
   page: number,
   x: number,
   y: number,
+  baseDir?: string | null,
 ) =>
   invoke<SynctexInverseResult | null>("synctex_inverse_search", {
     pdfPath,
     page,
     x,
     y,
+    baseDir: baseDir ?? null,
   });
 
 export const synctexForwardSearch = (
@@ -742,6 +744,7 @@ export const synctexForwardSearch = (
   line: number,
   column?: number,
   pageHint?: number,
+  baseDir?: string | null,
 ) =>
   invoke<SynctexForwardResult | null>("synctex_forward_search", {
     pdfPath,
@@ -749,6 +752,7 @@ export const synctexForwardSearch = (
     line,
     column: column ?? null,
     pageHint: pageHint ?? null,
+    baseDir: baseDir ?? null,
   });
 
 export async function pickLatexTargetFile(defaultDir?: string | null): Promise<string | null> {

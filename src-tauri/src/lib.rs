@@ -3148,20 +3148,37 @@ fn synctex_augmented_path() -> String {
     format!("/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:{current_path_env}")
 }
 
+fn resolve_synctex_pdf_path(pdf_path: &str, base_dir: Option<&str>) -> PathBuf {
+    let raw = Path::new(pdf_path.trim());
+    if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Some(base) = base_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Path::new(base).join(raw)
+    } else {
+        raw.to_path_buf()
+    }
+}
+
 #[tauri::command]
 async fn synctex_inverse_search(
     pdf_path: String,
     page: u32,
     x: f64,
     y: f64,
+    base_dir: Option<String>,
 ) -> Result<Option<SynctexInverseResult>, String> {
     blocking(move || {
-        let pdf = PathBuf::from(pdf_path.trim());
+        let pdf = resolve_synctex_pdf_path(&pdf_path, base_dir.as_deref());
         if !pdf.is_file() {
-            return Ok(None);
+            return Err(format!("PDF file not found: {}", pdf.display()));
         }
         if !has_synctex_file_for_pdf(&pdf) {
-            return Ok(None);
+            return Err(format!(
+                "No .synctex.gz file found for {} — rebuild PDF with SyncTeX enabled.",
+                pdf.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| pdf.display().to_string())
+            ));
         }
         let work_dir = pdf
             .parent()
@@ -3193,14 +3210,20 @@ async fn synctex_forward_search(
     line: u32,
     column: Option<u32>,
     page_hint: Option<u32>,
+    base_dir: Option<String>,
 ) -> Result<Option<SynctexForwardResult>, String> {
     blocking(move || {
-        let pdf = PathBuf::from(pdf_path.trim());
+        let pdf = resolve_synctex_pdf_path(&pdf_path, base_dir.as_deref());
         if !pdf.is_file() {
-            return Ok(None);
+            return Err(format!("PDF file not found: {}", pdf.display()));
         }
         if !has_synctex_file_for_pdf(&pdf) {
-            return Ok(None);
+            return Err(format!(
+                "No .synctex.gz file found for {} — rebuild PDF with SyncTeX enabled.",
+                pdf.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| pdf.display().to_string())
+            ));
         }
         let work_dir = pdf
             .parent()

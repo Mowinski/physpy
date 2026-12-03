@@ -1326,13 +1326,14 @@ export class LatexEditorController {
     const target = this.resolveTargetPath(this.currentFilePath);
     if (!target) return;
     const pdfPath = this.resolveOutputPdfPath(target);
+    const baseDir = this.resolveBaseDir();
     const hit = extractPdfClickCoordinates(event, ".latex-pdf-page-wrap", this.pdfScale);
     if (!hit) return;
 
     try {
-      const res = await backend.synctexInverseSearch(pdfPath, hit.page, hit.x, hit.y);
+      const res = await backend.synctexInverseSearch(pdfPath, hit.page, hit.x, hit.y, baseDir);
       if (!res) {
-        this.opts.setStatus("SyncTeX: no source location found (rebuild PDF with SyncTeX enabled).");
+        this.opts.setStatus("SyncTeX: no source location found at this position.");
         return;
       }
       const name = res.texFile.split(/[\\/]/).pop() ?? res.texFile;
@@ -1343,7 +1344,7 @@ export class LatexEditorController {
         await this.opts.onOpenTexLocation(res.texFile, res.line, res.column);
       }
     } catch (err) {
-      this.opts.setStatus(`SyncTeX error: ${String(err)}`);
+      this.opts.setStatus(`SyncTeX: ${String(err)}`);
     }
   }
 
@@ -1357,14 +1358,22 @@ export class LatexEditorController {
     }
 
     const pdfPath = this.resolveOutputPdfPath(target);
+    const baseDir = this.resolveBaseDir();
     const head = this.editorView.state.selection.main.head;
     const lineInfo = this.editorView.state.doc.lineAt(head);
     const col = head - lineInfo.from + 1;
 
     try {
-      const res = await backend.synctexForwardSearch(pdfPath, texFile, lineInfo.number, col);
+      const res = await backend.synctexForwardSearch(
+        pdfPath,
+        texFile,
+        lineInfo.number,
+        col,
+        undefined,
+        baseDir,
+      );
       if (!res) {
-        this.opts.setStatus("SyncTeX: no PDF location found (build PDF first).");
+        this.opts.setStatus("SyncTeX: no PDF location found for this line.");
         return;
       }
 
