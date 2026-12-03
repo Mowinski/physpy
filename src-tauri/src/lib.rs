@@ -1070,6 +1070,205 @@ fn delete_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_copy_destination(src: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    if !src.exists() {
+        return Err(format!("{}: source does not exist", src.display()));
+    }
+    if !target_dir.is_dir() {
+        return Err(format!("{}: target is not a directory", target_dir.display()));
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| format!("{}: invalid source path", src.display()))?;
+
+    if src.is_dir() {
+        let canon_src = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        let canon_target = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+        if canon_target.starts_with(&canon_src) {
+            return Err("Cannot copy a folder into itself".to_string());
+        }
+    }
+
+    let first = target_dir.join(file_name);
+    if !first.exists() {
+        return Ok(first);
+    }
+
+    let (stem, ext) = if src.is_dir() {
+        (file_name.to_string_lossy().into_owned(), String::new())
+    } else {
+        let s = src
+            .file_stem()
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_name.to_string_lossy().into_owned());
+        let e = src
+            .extension()
+            .map(|v| format!(".{}", v.to_string_lossy()))
+            .unwrap_or_default();
+        (s, e)
+    };
+
+    let copy_one = target_dir.join(format!("{stem} copy{ext}"));
+    if !copy_one.exists() {
+        return Ok(copy_one);
+    }
+
+    let mut idx = 2usize;
+    loop {
+        let candidate = target_dir.join(format!("{stem} copy {idx}{ext}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+        idx += 1;
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let entries = std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", src.display()))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        let dst_child = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_child)?;
+        } else {
+            std::fs::copy(entry.path(), &dst_child)
+                .map_err(|e| format!("{} -> {}: {e}", entry.path().display(), dst_child.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn copy_path(from: String, to_dir: String) -> Result<String, String> {
+    let src = Path::new(&from);
+    let target_dir = Path::new(&to_dir);
+    let dest = resolve_copy_destination(src, target_dir)?;
+    if src.is_dir() {
+        copy_dir_recursive(src, &dest)?;
+    } else {
+        std::fs::copy(src, &dest).map_err(|e| format!("{from} -> {}: {e}", dest.display()))?;
+    }
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn move_path(from: String, to_dir: String) -> Result<String, String> {
+    let src = Path::new(&from);
+    let target_dir = Path::new(&to_dir);
+    if !src.exists() {
+        return Err(format!("{from}: source does not exist"));
+    }
+    if !target_dir.is_dir() {
+        return Err(format!("{to_dir}: target is not a directory"));
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| format!("{from}: invalid source path"))?;
+
+    let is_dir = src.is_dir();
+    let canon_src = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    let canon_target = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    if is_dir && canon_target.starts_with(&canon_src) {
+        return Err("Cannot move a folder into itself".to_string());
+    }
+
+    let dest = target_dir.join(file_name);
+    if let Ok(canon_dest) = std::fs::canonicalize(&dest) {
+        if canon_dest == canon_src {
+            return Ok(from);
+        }
+        return Err(format!("Destination already exists: {}", dest.display()));
+    }
+    if dest.exists() {
+        return Err(format!("Destination already exists: {}", dest.display()));
+    }
+
+    if let Err(err) = std::fs::rename(src, &dest) {
+        // Fallback for cross-device moves (e.g. EXDEV = 18 on Unix)
+        if err.raw_os_error() == Some(18) {
+            if is_dir {
+                copy_dir_recursive(src, &dest)?;
+                std::fs::remove_dir_all(src).map_err(|e| format!("{from}: {e}"))?;
+            } else {
+                std::fs::copy(src, &dest)
+                    .map_err(|e| format!("{from} -> {}: {e}", dest.display()))?;
+                std::fs::remove_file(src).map_err(|e| format!("{from}: {e}"))?;
+            }
+        } else {
+            return Err(format!("{from} -> {}: {err}", dest.display()));
+        }
+    }
+
+    let dest_str = dest.to_string_lossy().into_owned();
+    let from_trimmed = from.trim();
+    let dest_trimmed = dest_str.trim();
+    let mut map = load_file_interpreters_map();
+    let mut map_changed = false;
+    if let Some(py) = map.remove(from_trimmed) {
+        map.insert(dest_trimmed.to_string(), py);
+        map_changed = true;
+    }
+    if is_dir {
+        let prefixes = [format!("{from_trimmed}/"), format!("{from_trimmed}\\")];
+        let keys_to_move: Vec<String> = map
+            .keys()
+            .filter(|k| prefixes.iter().any(|p| k.starts_with(p)))
+            .cloned()
+            .collect();
+        for old_key in keys_to_move {
+            if let Some(py) = map.remove(&old_key) {
+                let rel = &old_key[from_trimmed.len()..];
+                map.insert(format!("{dest_trimmed}{rel}"), py);
+                map_changed = true;
+            }
+        }
+    }
+    if map_changed {
+        let _ = save_file_interpreters_map(&map);
+    }
+
+    Ok(dest_str)
+}
+
+#[tauri::command]
+fn reveal_in_folder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err(format!("{path}: path does not exist"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Finder: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{path}"))
+            .spawn()
+            .map_err(|e| format!("Failed to show in Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target = if p.is_dir() {
+            p.to_path_buf()
+        } else {
+            p.parent().unwrap_or(p).to_path_buf()
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+    }
+    Ok(())
+}
+
 const DEFAULT_GLOBAL_CONFIG_YAML: &str = "\
 # PhysPy Global Configuration (~/.physpy/config.yaml)
 # Settings here can be overridden per workspace by creating `.physpy-config.yaml` in a folder.
@@ -3801,6 +4000,9 @@ pub fn run() {
             create_dir,
             rename_path,
             delete_path,
+            copy_path,
+            move_path,
+            reveal_in_folder,
             load_config,
             read_config_scope,
             save_config_scope,
@@ -4117,5 +4319,77 @@ ai:
         assert_eq!(venv_dir, runtime_dir.join(".venv"));
         let uv = find_uv_exe();
         assert!(uv.is_some(), "uv sidecar or system uv should be found");
+    }
+
+    #[test]
+    fn test_copy_move_and_reveal_commands() {
+        let tmp = std::env::temp_dir().join(format!("physpy_file_ops_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src_dir/nested")).unwrap();
+        std::fs::create_dir_all(tmp.join("dest_dir")).unwrap();
+
+        let src_file = tmp.join("src_dir/note.ppy");
+        std::fs::write(&src_file, "a = 42\n").unwrap();
+        let nested_file = tmp.join("src_dir/nested/data.csv");
+        std::fs::write(&nested_file, "x,y\n1,2\n").unwrap();
+
+        // Copy file into same directory -> collision naming
+        let copy1 = copy_path(
+            src_file.to_string_lossy().into_owned(),
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(copy1.ends_with("note copy.ppy"));
+        assert_eq!(std::fs::read_to_string(&copy1).unwrap(), "a = 42\n");
+
+        let copy2 = copy_path(
+            src_file.to_string_lossy().into_owned(),
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(copy2.ends_with("note copy 2.ppy"));
+
+        // Copy directory recursively into dest_dir, then collide
+        let copied_dir1 = copy_path(
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+            tmp.join("dest_dir").to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(Path::new(&copied_dir1).join("nested/data.csv").exists());
+
+        let copied_dir2 = copy_path(
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+            tmp.join("dest_dir").to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(copied_dir2.ends_with("src_dir copy"));
+
+        // Reject copying directory into itself
+        assert!(copy_path(
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+            tmp.join("src_dir/nested").to_string_lossy().into_owned(),
+        )
+        .is_err());
+
+        // Move file to dest_dir
+        let moved_file = move_path(
+            copy2.clone(),
+            tmp.join("dest_dir").to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(!Path::new(&copy2).exists());
+        assert!(Path::new(&moved_file).exists());
+
+        // Reject moving directory into itself
+        assert!(move_path(
+            tmp.join("src_dir").to_string_lossy().into_owned(),
+            tmp.join("src_dir/nested").to_string_lossy().into_owned(),
+        )
+        .is_err());
+
+        // Reveal nonexistent path returns error
+        assert!(reveal_in_folder(tmp.join("does_not_exist.ppy").to_string_lossy().into_owned()).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

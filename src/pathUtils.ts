@@ -45,3 +45,41 @@ function extractDrivePrefix(p: string): string {
   const m = p.match(/^([A-Za-z]:)/);
   return m ? m[1].toUpperCase() : "";
 }
+
+/**
+ * Return the parent directory of `filePath`, or `""` if it has no parent.
+ */
+export function getParentDir(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (idx < 0) return "";
+  if (idx === 0) return trimmed[0];
+  return trimmed.slice(0, idx);
+}
+
+/**
+ * Return the final path segment (file or folder name) of `filePath`.
+ */
+export function getBasename(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
+
+/**
+ * Remap `targetPath` when `oldPath` is moved or renamed to `newPath`.
+ */
+export function remapPathPrefix(
+  targetPath: string,
+  oldPath: string,
+  newPath: string,
+  isDir: boolean,
+): string {
+  if (targetPath === oldPath) return newPath;
+  if (isDir) {
+    if (targetPath.startsWith(`${oldPath}/`) || targetPath.startsWith(`${oldPath}\\`)) {
+      return `${newPath}${targetPath.slice(oldPath.length)}`;
+    }
+  }
+  return targetPath;
+}
