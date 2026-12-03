@@ -5287,6 +5287,7 @@ dialog.latex-config-modal {
 }
 
 .latex-pdf-page-wrap {
+  position: relative;
   background: #ffffff;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
   border-radius: 2px;
@@ -6005,11 +6006,41 @@ dialog.latex-config-modal {
 }
 
 .pdf-view-page-wrap {
+  position: relative;
   flex: none;
   background: #ffffff;
   border-radius: 3px;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
   overflow: hidden;
+}
+
+.cm-synctex-highlight {
+  background: rgba(97, 175, 239, 0.24) !important;
+  box-shadow: inset 3px 0 0 #61afef;
+  transition: background-color 0.4s ease;
+}
+
+.synctex-pdf-highlight {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(97, 175, 239, 0.26);
+  border: 2px solid rgba(56, 139, 253, 0.85);
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.22);
+  animation: synctex-pulse 1.8s ease-out forwards;
+  z-index: 5;
+}
+
+@keyframes synctex-pulse {
+  0% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .pdf-view-canvas {

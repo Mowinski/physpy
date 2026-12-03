@@ -32,6 +32,7 @@ import { renderMarkdownWithLatex, renderStdoutWithLatexHtml } from "./markdownLa
 import { type CsvDelimiter, CsvEditorController, type CsvViewMode } from "./csvEditor";
 import { LatexEditorController } from "./latexEditor";
 import { PdfViewerController } from "./pdfViewer";
+import { pathsMatch } from "./synctexUtils";
 import {
   extractVariableDescriptions,
   updateVariableDescriptionInSource,
@@ -293,6 +294,14 @@ function getCsvEditor(): CsvEditorController {
   return csvEditor;
 }
 
+async function openTexLocation(texFile: string, line: number): Promise<void> {
+  await openFileByPath(texFile, { skipUnsupportedConfirm: true });
+  const cur = activeTab();
+  if (cur?.kind === "latex") {
+    getLatexEditor().jumpToLineAndHighlight(line);
+  }
+}
+
 function getLatexEditor(): LatexEditorController {
   if (!latexEditor) {
     latexEditor = new LatexEditorController({
@@ -307,6 +316,7 @@ function getLatexEditor(): LatexEditorController {
       },
       onBlur: () => handleEditorBlur(),
       setStatus: (msg) => setStatus(msg),
+      onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
     });
   }
   return latexEditor;
@@ -318,6 +328,7 @@ function getPdfViewer(): PdfViewerController {
       container: pdfViewEl,
       readBinaryFile: (path) => backend.readBinaryFile(path, null),
       setStatus: (msg) => setStatus(msg),
+      onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
     });
   }
   return pdfViewer;
@@ -4417,7 +4428,7 @@ async function openFileByPath(
     await openProjectFile(path);
     return;
   }
-  const existing = tabs.find((t) => t.path === path);
+  const existing = tabs.find((t) => pathsMatch(t.path, path));
   if (existing) {
     switchToTab(existing.id);
     setStatus(`Switched to ${path}`);

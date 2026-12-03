@@ -1,5 +1,7 @@
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import * as backend from "./backend";
+import { extractPdfClickCoordinates } from "./synctexUtils";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -21,6 +23,7 @@ export interface PdfViewerOptions {
   container: HTMLElement;
   readBinaryFile: (path: string) => Promise<Uint8Array | number[]>;
   setStatus?: (msg: string) => void;
+  onOpenTexLocation?: (texFile: string, line: number, column?: number) => void | Promise<void>;
 }
 
 function clampScale(scale: number): number {
@@ -237,6 +240,16 @@ export class PdfViewerController {
         this.saveCurrentPosition();
       }, 150);
     });
+    this.scrollEl.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        void this.handleSynctexClick(e);
+      }
+    });
+    this.scrollEl.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      void this.handleSynctexClick(e);
+    });
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "pdf-view-status";
@@ -379,6 +392,30 @@ export class PdfViewerController {
     this.renderSeq++;
   }
 
+  private async handleSynctexClick(event: MouseEvent): Promise<void> {
+    if (!this.currentFilePath || !backend.inTauri) return;
+    const hit = extractPdfClickCoordinates(event, ".pdf-view-page-wrap", this.scale);
+    if (!hit) return;
+
+    try {
+      const res = await backend.synctexInverseSearch(
+        this.currentFilePath,
+        hit.page,
+        hit.x,
+        hit.y,
+      );
+      if (!res) {
+        this.opts.setStatus?.("SyncTeX: no source location found (rebuild PDF with SyncTeX enabled).");
+        return;
+      }
+      const name = res.texFile.split(/[\\/]/).pop() ?? res.texFile;
+      this.opts.setStatus?.(`SyncTeX → ${name}:${res.line}`);
+      await this.opts.onOpenTexLocation?.(res.texFile, res.line, res.column);
+    } catch (err) {
+      this.opts.setStatus?.(`SyncTeX error: ${String(err)}`);
+    }
+  }
+
   private updateZoomLabel(): void {
     const pct = Math.round((this.scale / DEFAULT_PDF_SCALE) * 100);
     this.zoomLabel.textContent = `${pct}%`;
@@ -477,6 +514,7 @@ export class PdfViewerController {
 
       const existingWrap = existingWraps[pageNum - 1];
       if (existingWrap) {
+        existingWrap.dataset.page = String(pageNum);
         existingWrap.style.width = `${cssWidth}px`;
         existingWrap.style.height = `${cssHeight}px`;
         const oldCanvas = existingWrap.querySelector("canvas");
@@ -488,6 +526,7 @@ export class PdfViewerController {
       } else {
         const wrap = document.createElement("div");
         wrap.className = "pdf-view-page-wrap";
+        wrap.dataset.page = String(pageNum);
         wrap.style.width = `${cssWidth}px`;
         wrap.style.height = `${cssHeight}px`;
         wrap.append(offCanvas);
