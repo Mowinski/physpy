@@ -1,0 +1,1100 @@
+import type { EditorView } from "@codemirror/view";
+import * as backend from "../backend";
+import { createEditor, setDoc } from "../editor/setup";
+import { replaceSymbolsInIdent } from "../editor/symbols";
+import type { CellState, PinnedPlotItem } from "../types";
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+export interface PlotGalleryDeps {
+  getCells: () => CellState[];
+  setStatus: (text: string) => void;
+  requireTauri: () => boolean;
+  rememberPlotDir: (savedPath: string) => void;
+  getPlotDefaultPath: (cell: CellState, cellIdx: number, plotIdx: number, totalPlots: number, ext: string) => string;
+  serializeDocument: () => string;
+  scheduleWriteOutputsSidecar: (immediate?: boolean) => void;
+  saveActiveTabSnapshot: () => void;
+  scanVariableDescriptionsInCells: () => Map<string, string>;
+}
+
+export interface PlotGalleryController {
+  pinPlotItem: (b64: string, meta: backend.PlotMeta | undefined, title: string) => void;
+  openPlotLightbox: (
+    b64: string,
+    meta: backend.PlotMeta | undefined,
+    title: string,
+    cell?: CellState,
+    cellIdx?: number,
+    plotIdx?: number,
+    totalPlots?: number,
+  ) => void;
+  clearPlotReplStates: () => void;
+}
+
+export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryController {
+  let nextPinnedId = 1;
+  const pinnedPlots: PinnedPlotItem[] = [];
+
+  function pinPlotItem(b64: string, meta: backend.PlotMeta | undefined, title: string): void {
+    const now = new Date();
+    const timeLabel = now.toTimeString().slice(0, 8);
+    pinnedPlots.push({ id: nextPinnedId++, b64, meta, title, timeLabel });
+    renderPinnedPlots();
+    deps.setStatus(`Pinned plot from "${title}"`);
+  }
+
+  let dragPinnedIdx: number | null = null;
+
+  function movePinnedPlot(fromIdx: number, toIdx: number): void {
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= pinnedPlots.length ||
+      toIdx >= pinnedPlots.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+    const [moved] = pinnedPlots.splice(fromIdx, 1);
+    pinnedPlots.splice(toIdx, 0, moved);
+    renderPinnedPlots();
+    const compareDialog = $<HTMLDialogElement>("pinned-compare-dialog");
+    if (compareDialog.open) {
+      renderPinnedCompareStrip();
+    }
+  }
+
+  function createPinnedTitleInput(item: PinnedPlotItem): HTMLInputElement {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "pinned-title-input";
+    input.value = item.title;
+    input.title = "Click to rename plot";
+    input.addEventListener("input", () => {
+      item.title = input.value;
+    });
+    input.addEventListener("change", () => {
+      item.title = input.value.trim() || "Plot";
+      renderPinnedPlots();
+      const compareDialog = $<HTMLDialogElement>("pinned-compare-dialog");
+      if (compareDialog.open) renderPinnedCompareStrip();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.blur();
+    });
+    return input;
+  }
+
+  function renderPinnedPlots(): void {
+    const bar = $("pinned-plots-bar");
+    const grid = $("pinned-plots-grid");
+    const countEl = $("pinned-plots-count");
+    const btnCompare = $<HTMLButtonElement>("btn-compare-pinned-plots");
+    countEl.textContent = String(pinnedPlots.length);
+    bar.hidden = pinnedPlots.length === 0;
+    btnCompare.disabled = pinnedPlots.length < 2;
+    grid.innerHTML = "";
+
+    pinnedPlots.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = "pinned-plot-card";
+      card.draggable = true;
+
+      card.addEventListener("dragstart", (e) => {
+        if (document.activeElement?.classList.contains("pinned-title-input")) {
+          e.preventDefault();
+          return;
+        }
+        dragPinnedIdx = idx;
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      });
+      card.addEventListener("dragover", (e) => {
+        if (dragPinnedIdx === null || dragPinnedIdx === idx) return;
+        e.preventDefault();
+        card.classList.add("drag-over");
+      });
+      card.addEventListener("dragleave", () => {
+        card.classList.remove("drag-over");
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.classList.remove("drag-over");
+        if (dragPinnedIdx !== null && dragPinnedIdx !== idx) {
+          const from = dragPinnedIdx;
+          dragPinnedIdx = null;
+          movePinnedPlot(from, idx);
+        }
+      });
+      card.addEventListener("dragend", () => {
+        dragPinnedIdx = null;
+        card.classList.remove("drag-over");
+      });
+
+      const hdr = document.createElement("div");
+      hdr.className = "pinned-plot-card-header";
+      const titleInput = createPinnedTitleInput(item);
+
+      const controls = document.createElement("div");
+      controls.className = "pinned-card-controls";
+
+      const btnLeft = document.createElement("button");
+      btnLeft.type = "button";
+      btnLeft.className = "pinned-move-btn";
+      btnLeft.textContent = "◀";
+      btnLeft.title = "Move left";
+      btnLeft.disabled = idx === 0;
+      btnLeft.addEventListener("click", () => movePinnedPlot(idx, idx - 1));
+
+      const btnRight = document.createElement("button");
+      btnRight.type = "button";
+      btnRight.className = "pinned-move-btn";
+      btnRight.textContent = "▶";
+      btnRight.title = "Move right";
+      btnRight.disabled = idx === pinnedPlots.length - 1;
+      btnRight.addEventListener("click", () => movePinnedPlot(idx, idx + 1));
+
+      const btnUnpin = document.createElement("button");
+      btnUnpin.type = "button";
+      btnUnpin.className = "pinned-unpin-btn";
+      btnUnpin.textContent = "✕";
+      btnUnpin.title = "Unpin plot";
+      btnUnpin.addEventListener("click", () => {
+        const curIdx = pinnedPlots.findIndex((p) => p.id === item.id);
+        if (curIdx !== -1) {
+          pinnedPlots.splice(curIdx, 1);
+          renderPinnedPlots();
+          const compareDialog = $<HTMLDialogElement>("pinned-compare-dialog");
+          if (compareDialog.open) {
+            if (pinnedPlots.length === 0) compareDialog.close();
+            else renderPinnedCompareStrip();
+          }
+        }
+      });
+
+      controls.append(btnLeft, btnRight, btnUnpin);
+      hdr.append(titleInput, controls);
+
+      const img = document.createElement("img");
+      img.src = `data:image/png;base64,${item.b64}`;
+      img.alt = item.title;
+      img.title = `Click to inspect/zoom (${item.timeLabel}) · Drag card to reorder`;
+      img.addEventListener("click", () => {
+        openPlotLightbox(item.b64, item.meta, `${item.title} (${item.timeLabel})`);
+      });
+
+      card.append(hdr, img);
+      grid.append(card);
+    });
+  }
+
+  function renderPinnedCompareStrip(): void {
+    const strip = $("pinned-compare-strip");
+    strip.innerHTML = "";
+
+    pinnedPlots.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = "pinned-compare-card";
+
+      const hdr = document.createElement("div");
+      hdr.className = "pinned-compare-card-header";
+      const titleInput = createPinnedTitleInput(item);
+      const timeEl = document.createElement("span");
+      timeEl.className = "pinned-compare-time";
+      timeEl.textContent = item.timeLabel;
+
+      const btnLeft = document.createElement("button");
+      btnLeft.type = "button";
+      btnLeft.className = "pinned-move-btn";
+      btnLeft.textContent = "◀";
+      btnLeft.title = "Move left";
+      btnLeft.disabled = idx === 0;
+      btnLeft.addEventListener("click", () => movePinnedPlot(idx, idx - 1));
+
+      const btnRight = document.createElement("button");
+      btnRight.type = "button";
+      btnRight.className = "pinned-move-btn";
+      btnRight.textContent = "▶";
+      btnRight.title = "Move right";
+      btnRight.disabled = idx === pinnedPlots.length - 1;
+      btnRight.addEventListener("click", () => movePinnedPlot(idx, idx + 1));
+
+      hdr.append(titleInput, timeEl, btnLeft, btnRight);
+
+      const imgWrap = document.createElement("div");
+      imgWrap.className = "pinned-compare-img-wrap";
+      const img = document.createElement("img");
+      img.src = item.meta?.svg
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(item.meta.svg)}`
+        : `data:image/png;base64,${item.b64}`;
+      img.alt = item.title;
+      img.title = "Click to inspect/zoom";
+      img.addEventListener("click", () => {
+        openPlotLightbox(item.b64, item.meta, `${item.title} (${item.timeLabel})`);
+      });
+      imgWrap.append(img);
+
+      card.append(hdr, imgWrap);
+      strip.append(card);
+    });
+  }
+
+  $("btn-compare-pinned-plots").addEventListener("click", () => {
+    if (pinnedPlots.length < 1) return;
+    renderPinnedCompareStrip();
+    const dialog = $<HTMLDialogElement>("pinned-compare-dialog");
+    if (!dialog.open) dialog.showModal();
+  });
+
+  $("btn-compare-close").addEventListener("click", () => {
+    const dialog = $<HTMLDialogElement>("pinned-compare-dialog");
+    if (dialog.open) dialog.close();
+  });
+
+  $("btn-clear-pinned-plots").addEventListener("click", () => {
+    pinnedPlots.length = 0;
+    renderPinnedPlots();
+    const dialog = $<HTMLDialogElement>("pinned-compare-dialog");
+    if (dialog.open) dialog.close();
+  });
+
+  function formatCoordVal(v: number): string {
+    if (!Number.isFinite(v)) return String(v);
+    if (v === 0) return "0";
+    const abs = Math.abs(v);
+    if (abs < 1e-3 || abs >= 1e5) return v.toExponential(4);
+    return Number(v.toPrecision(5)).toString();
+  }
+
+  function mapNormToAxes(
+    normX: number,
+    normY: number,
+    axes: backend.PlotAxesMeta[],
+  ): { x: number; y: number; ax: backend.PlotAxesMeta } | null {
+    for (const ax of axes) {
+      if (normX >= ax.left && normX <= ax.right && normY >= ax.top && normY <= ax.bottom) {
+        const w = ax.right - ax.left;
+        const h = ax.bottom - ax.top;
+        if (w <= 0 || h <= 0) continue;
+        const u = (normX - ax.left) / w;
+        const v = (ax.bottom - normY) / h;
+
+        let x: number;
+        if (ax.xscale === "log" && ax.xlim[0] > 0 && ax.xlim[1] > 0) {
+          const l0 = Math.log10(ax.xlim[0]);
+          const l1 = Math.log10(ax.xlim[1]);
+          x = 10 ** (l0 + u * (l1 - l0));
+        } else {
+          x = ax.xlim[0] + u * (ax.xlim[1] - ax.xlim[0]);
+        }
+
+        let y: number;
+        if (ax.yscale === "log" && ax.ylim[0] > 0 && ax.ylim[1] > 0) {
+          const l0 = Math.log10(ax.ylim[0]);
+          const l1 = Math.log10(ax.ylim[1]);
+          y = 10 ** (l0 + v * (l1 - l0));
+        } else {
+          y = ax.ylim[0] + v * (ax.ylim[1] - ax.ylim[0]);
+        }
+
+        return { x, y, ax };
+      }
+    }
+    return null;
+  }
+
+  interface PlotReplLogEntry {
+    cmd: string;
+    stdout: string;
+    stderr: string;
+    isError: boolean;
+  }
+
+  interface PlotReplClientState {
+    b64: string;
+    meta: backend.PlotMeta;
+    history: string[];
+    logs: PlotReplLogEntry[];
+  }
+
+  const plotReplStates = new Map<string, PlotReplClientState>();
+  let plotReplEditorView: EditorView | null = null;
+  let plotReplBusy = false;
+
+  interface LightboxState {
+    b64: string;
+    meta?: backend.PlotMeta;
+    isEditable: boolean;
+    title: string;
+    cell?: CellState;
+    cellIdx: number;
+    plotIdx: number;
+    totalPlots: number;
+    scale: number;
+    tx: number;
+    ty: number;
+    lastCoordText: string;
+  }
+
+  let lbState: LightboxState | null = null;
+
+  function renderPlotLightboxImage(): void {
+    if (!lbState) return;
+    const img = $<HTMLImageElement>("plot-lightbox-img");
+    const coordsEl = $("plot-lightbox-coords");
+    const btnSvg = $<HTMLButtonElement>("btn-lb-save-svg");
+    const btnPdf = $<HTMLButtonElement>("btn-lb-save-pdf");
+    const meta = lbState.meta;
+
+    coordsEl.textContent =
+      meta && meta.axes.length > 0
+        ? "Hover over axes for (x, y) · Wheel to zoom · Drag to pan · Shift+Drag to measure Δ"
+        : "Wheel to zoom · Drag to pan";
+    img.src = meta?.svg
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(meta.svg)}`
+      : `data:image/png;base64,${lbState.b64}`;
+    btnSvg.hidden = !meta?.svg;
+    btnPdf.hidden = !meta?.pdf;
+  }
+
+  function pyQuoteStr(val: string): string {
+    return JSON.stringify(val);
+  }
+
+  function syncPlotQuickControls(): void {
+    const lockedBanner = $("plot-repl-locked-banner");
+    const qcWrap = $("plot-repl-quick-controls");
+    const inputWrap = document.querySelector<HTMLElement>(".plot-repl-input-wrap");
+    const titleIn = $<HTMLInputElement>("plot-qc-title");
+    const xlabelIn = $<HTMLInputElement>("plot-qc-xlabel");
+    const ylabelIn = $<HTMLInputElement>("plot-qc-ylabel");
+    const seriesWrap = $("plot-qc-series-wrap");
+    const btnGrid = $<HTMLButtonElement>("plot-qc-grid");
+    const btnXScale = $<HTMLButtonElement>("plot-qc-xscale");
+    const btnYScale = $<HTMLButtonElement>("plot-qc-yscale");
+    const selLegend = $<HTMLSelectElement>("plot-qc-legend");
+    const selFont = $<HTMLSelectElement>("plot-qc-fontsize");
+
+    const isEditable = Boolean(lbState?.isEditable && lbState?.meta?.plot_id);
+    const ax = lbState?.meta?.axes?.[0];
+    const disabled = !isEditable || plotReplBusy || !ax;
+
+    lockedBanner.hidden = isEditable;
+    qcWrap.classList.toggle("is-locked", !isEditable);
+    inputWrap?.classList.toggle("is-locked", !isEditable);
+
+    titleIn.disabled = disabled;
+    xlabelIn.disabled = disabled;
+    ylabelIn.disabled = disabled;
+    btnGrid.disabled = disabled;
+    btnXScale.disabled = disabled;
+    btnYScale.disabled = disabled;
+    selLegend.disabled = disabled;
+    selFont.disabled = disabled;
+
+    if (!ax) {
+      seriesWrap.hidden = true;
+      seriesWrap.innerHTML = "";
+      return;
+    }
+
+    if (document.activeElement !== titleIn) {
+      titleIn.value = ax.title ?? "";
+    }
+    if (document.activeElement !== xlabelIn) {
+      xlabelIn.value = ax.xlabel ?? "";
+    }
+    if (document.activeElement !== ylabelIn) {
+      ylabelIn.value = ax.ylabel ?? "";
+    }
+
+    const seriesList = ax.series ?? [];
+    if (seriesList.length > 0) {
+      seriesWrap.hidden = false;
+      seriesWrap.innerHTML = "";
+      const hdr = document.createElement("div");
+      hdr.className = "plot-qc-series-header";
+      hdr.textContent = "Series / Legend Labels";
+      seriesWrap.append(hdr);
+
+      for (const s of seriesList) {
+        const row = document.createElement("div");
+        row.className = "plot-qc-series-row";
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "plot-qc-series-name";
+        nameSpan.textContent = `${s.name}:`;
+
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "plot-qc-input";
+        inp.placeholder = `${s.name} label (legend)…`;
+        inp.value = s.label ?? "";
+        inp.spellcheck = false;
+        inp.disabled = disabled;
+
+        const applySeriesLabel = () => {
+          const nextVal = inp.value.trim();
+          if (nextVal === (s.label ?? "")) return;
+          if (nextVal) {
+            void runPlotReplSnippet(`${s.target}.set_label(${pyQuoteStr(nextVal)}); ax.legend()`);
+          } else {
+            void runPlotReplSnippet(`${s.target}.set_label('_nolegend_'); ax.legend()`);
+          }
+        };
+
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            applySeriesLabel();
+            inp.blur();
+          }
+        });
+        inp.addEventListener("change", () => applySeriesLabel());
+
+        row.append(nameSpan, inp);
+        seriesWrap.append(row);
+      }
+    } else {
+      seriesWrap.hidden = true;
+      seriesWrap.innerHTML = "";
+    }
+
+    const gridOn = Boolean(ax.grid);
+    btnGrid.classList.toggle("is-active", gridOn);
+    btnGrid.textContent = gridOn ? "⊞ Grid: On" : "⊞ Grid: Off";
+
+    const xLog = ax.xscale === "log";
+    btnXScale.classList.toggle("is-active", xLog);
+    btnXScale.textContent = xLog ? "X: log" : "X: lin";
+
+    const yLog = ax.yscale === "log";
+    btnYScale.classList.toggle("is-active", yLog);
+    btnYScale.textContent = yLog ? "Y: log" : "Y: lin";
+
+    if (!ax.legend) {
+      selLegend.value = "off";
+    } else if (selLegend.value === "off") {
+      selLegend.value = "best";
+    }
+
+    if (ax.fontsize) {
+      const rounded = String(Math.round(ax.fontsize));
+      const hasOpt = Array.from(selFont.options).some((o) => o.value === rounded);
+      if (hasOpt) selFont.value = rounded;
+    }
+  }
+
+  function renderPlotReplPanel(): void {
+    const codePre = $("plot-repl-accumulated-code");
+    const logEl = $("plot-repl-log");
+    const btnCopyCode = $<HTMLButtonElement>("btn-plot-repl-copy-code");
+    const btnReset = $<HTMLButtonElement>("btn-plot-repl-reset");
+    const btnRun = $<HTMLButtonElement>("btn-plot-repl-run");
+
+    syncPlotQuickControls();
+
+    const plotId = lbState?.meta?.plot_id;
+    const isEditable = Boolean(lbState?.isEditable && plotId);
+    if (!isEditable || !plotId) {
+      codePre.textContent = "# Uruchom komórkę (▶ Run), aby utworzyć kopię Figure do edycji";
+      codePre.classList.remove("has-code");
+      btnCopyCode.disabled = true;
+      btnReset.disabled = true;
+      btnRun.disabled = true;
+      logEl.innerHTML = `<div class="plot-repl-log-empty">Brak aktywnego obiektu <code>fig</code> w pamięci sesji (wykres nie był jeszcze uruchomiony w bieżącej sesji Pythona). Uruchom komórkę, aby odblokować edycję.</div>`;
+      return;
+    }
+
+    let st = plotReplStates.get(plotId);
+    if (!st && lbState?.meta) {
+      st = {
+        b64: lbState.b64,
+        meta: lbState.meta,
+        history: [],
+        logs: [],
+      };
+      plotReplStates.set(plotId, st);
+    }
+
+    const history = st?.history ?? [];
+    const logs = st?.logs ?? [];
+
+    if (history.length > 0) {
+      codePre.textContent = history.join("\n");
+      codePre.classList.add("has-code");
+      btnCopyCode.disabled = false;
+    } else {
+      codePre.textContent = "# Commands executed on this figure copy appear here";
+      codePre.classList.remove("has-code");
+      btnCopyCode.disabled = true;
+    }
+
+    btnReset.disabled = plotReplBusy || (history.length === 0 && logs.length === 0);
+    btnRun.disabled = plotReplBusy;
+
+    logEl.innerHTML = "";
+    if (logs.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "plot-repl-log-empty";
+      empty.innerHTML =
+        "Run Python / PhysPy commands on this figure copy.<br/>" +
+        "Examples:<br/>" +
+        "<code>ax.set_title('New Title')</code><br/>" +
+        "<code>ax.set_yscale('log')</code><br/>" +
+        "<code>ax.axhline(0, ls='--', color='red')</code>";
+      logEl.append(empty);
+    } else {
+      for (const item of logs) {
+        const row = document.createElement("div");
+        row.className = `plot-repl-entry${item.isError ? " is-error" : ""}`;
+
+        const cmdDiv = document.createElement("div");
+        cmdDiv.className = "plot-repl-entry-cmd";
+        cmdDiv.title = "Click to copy command to REPL input";
+        cmdDiv.textContent = item.cmd;
+        cmdDiv.addEventListener("click", () => {
+          if (!plotReplEditorView) return;
+          setDoc(plotReplEditorView, item.cmd);
+          plotReplEditorView.focus();
+        });
+        row.append(cmdDiv);
+
+        if (item.stdout.trim()) {
+          const outPre = document.createElement("pre");
+          outPre.className = "plot-repl-entry-out";
+          outPre.textContent = item.stdout.trimEnd();
+          row.append(outPre);
+        }
+        if (item.stderr.trim()) {
+          const errPre = document.createElement("pre");
+          errPre.className = "plot-repl-entry-err";
+          errPre.textContent = item.stderr.trimEnd();
+          row.append(errPre);
+        }
+
+        logEl.append(row);
+      }
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  async function runPlotReplSnippet(rawSource: string, fromEditor = false): Promise<void> {
+    if (plotReplBusy || !lbState?.meta?.plot_id) return;
+    if (!deps.requireTauri()) return;
+    const source = rawSource.trim();
+    if (!source) return;
+
+    const plotId = lbState.meta.plot_id;
+    plotReplBusy = true;
+    renderPlotReplPanel();
+
+    try {
+      const docSource = deps.getCells()
+        .filter((c) => c.kind === "code")
+        .map((c) => c.view.state.doc.toString())
+        .join("\n\n");
+      const res = await backend.evalPlotCode(plotId, source, docSource);
+      let st = plotReplStates.get(plotId);
+      if (!st) {
+        st = { b64: lbState.b64, meta: lbState.meta, history: [], logs: [] };
+        plotReplStates.set(plotId, st);
+      }
+
+      if (!res.ok) {
+        if (lbState) lbState.isEditable = false;
+        st.logs.push({
+          cmd: source,
+          stdout: "",
+          stderr: res.error || "Failed to execute command on figure copy.",
+          isError: true,
+        });
+      } else {
+        const isErr = res.code !== 0;
+        st.logs.push({
+          cmd: source,
+          stdout: res.stdout || "",
+          stderr: res.stderr || "",
+          isError: isErr,
+        });
+        st.history = res.history ?? st.history;
+        if (res.png) {
+          st.b64 = res.png;
+          lbState.b64 = res.png;
+        }
+        if (res.plot_meta) {
+          st.meta = res.plot_meta;
+          lbState.meta = res.plot_meta;
+        }
+        renderPlotLightboxImage();
+        if (fromEditor && !isErr && plotReplEditorView) {
+          setDoc(plotReplEditorView, "");
+        }
+      }
+    } catch (err) {
+      const st = plotReplStates.get(plotId);
+      st?.logs.push({
+        cmd: source,
+        stdout: "",
+        stderr: String(err),
+        isError: true,
+      });
+    } finally {
+      plotReplBusy = false;
+      renderPlotReplPanel();
+      if (fromEditor) {
+        plotReplEditorView?.focus();
+      }
+    }
+  }
+
+  async function runPlotReplCommand(): Promise<void> {
+    if (!plotReplEditorView) return;
+    await runPlotReplSnippet(plotReplEditorView.state.doc.toString(), true);
+  }
+
+  async function resetPlotReplFigure(): Promise<void> {
+    if (plotReplBusy || !lbState?.meta?.plot_id) return;
+    if (!deps.requireTauri()) return;
+    const plotId = lbState.meta.plot_id;
+    plotReplBusy = true;
+    renderPlotReplPanel();
+
+    try {
+      const res = await backend.resetPlot(plotId);
+      if (res.ok && res.png && res.plot_meta) {
+        lbState.b64 = res.png;
+        lbState.meta = res.plot_meta;
+        plotReplStates.set(plotId, {
+          b64: res.png,
+          meta: res.plot_meta,
+          history: [],
+          logs: [],
+        });
+        renderPlotLightboxImage();
+        deps.setStatus("Reset figure copy to initial plot state");
+      } else if (!res.ok && res.error) {
+        const st = plotReplStates.get(plotId);
+        st?.logs.push({
+          cmd: "# reset",
+          stdout: "",
+          stderr: res.error,
+          isError: true,
+        });
+      }
+    } catch (err) {
+      deps.setStatus(`Failed to reset plot: ${String(err)}`);
+    } finally {
+      plotReplBusy = false;
+      renderPlotReplPanel();
+    }
+  }
+
+  function openPlotLightbox(
+    b64: string,
+    meta: backend.PlotMeta | undefined,
+    title: string,
+    cell?: CellState,
+    cellIdx = 0,
+    plotIdx = 0,
+    totalPlots = 1,
+  ): void {
+    const dialog = $<HTMLDialogElement>("plot-lightbox-dialog");
+    const canvas = $("plot-lightbox-canvas");
+    const titleEl = $("plot-lightbox-title");
+
+    let activeB64 = b64;
+    let activeMeta = meta;
+    if (meta?.plot_id) {
+      const existing = plotReplStates.get(meta.plot_id);
+      if (existing) {
+        activeB64 = existing.b64;
+        activeMeta = existing.meta;
+      } else {
+        plotReplStates.set(meta.plot_id, {
+          b64,
+          meta,
+          history: [],
+          logs: [],
+        });
+      }
+    }
+
+    const plotId = activeMeta?.plot_id ?? "";
+    const isStaleCell = Boolean(cell?.outputStale);
+
+    lbState = {
+      b64: activeB64,
+      meta: activeMeta,
+      isEditable: Boolean(plotId && !isStaleCell),
+      title,
+      cell,
+      cellIdx,
+      plotIdx,
+      totalPlots,
+      scale: 1,
+      tx: 0,
+      ty: 0,
+      lastCoordText: "",
+    };
+
+    titleEl.textContent = title;
+    renderPlotLightboxImage();
+    canvas.style.transform = "translate(0px, 0px) scale(1)";
+    $("plot-lb-crosshair-x").hidden = true;
+    $("plot-lb-crosshair-y").hidden = true;
+    $("plot-lb-measure-box").hidden = true;
+
+    renderPlotReplPanel();
+
+    if (plotId && backend.inTauri) {
+      void backend.checkPlotAvailable(plotId).then((avail) => {
+        if (lbState && lbState.meta?.plot_id === plotId) {
+          lbState.isEditable = avail;
+          renderPlotReplPanel();
+        }
+      });
+    }
+
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function initPlotLightbox(): void {
+    const dialog = $<HTMLDialogElement>("plot-lightbox-dialog");
+    const stage = $("plot-lightbox-stage");
+    const canvas = $("plot-lightbox-canvas");
+    const img = $<HTMLImageElement>("plot-lightbox-img");
+    const coordsEl = $("plot-lightbox-coords");
+    const chX = $("plot-lb-crosshair-x");
+    const chY = $("plot-lb-crosshair-y");
+    const measureBox = $("plot-lb-measure-box");
+
+    const applyTransform = () => {
+      if (!lbState) return;
+      canvas.style.transform = `translate(${lbState.tx}px, ${lbState.ty}px) scale(${lbState.scale})`;
+    };
+
+    let dragging = false;
+    let measuring = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let origTx = 0;
+    let origTy = 0;
+    let measureStartNormX = 0;
+    let measureStartNormY = 0;
+    let measureStartPxX = 0;
+    let measureStartPxY = 0;
+
+    stage.addEventListener(
+      "wheel",
+      (e) => {
+        if (!lbState) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const nextScale = Math.max(0.5, Math.min(16, lbState.scale * factor));
+        const rect = stage.getBoundingClientRect();
+        const cx = e.clientX - (rect.left + rect.width / 2);
+        const cy = e.clientY - (rect.top + rect.height / 2);
+        const ratio = nextScale / lbState.scale;
+        lbState.tx = cx - (cx - lbState.tx) * ratio;
+        lbState.ty = cy - (cy - lbState.ty) * ratio;
+        lbState.scale = nextScale;
+        applyTransform();
+      },
+      { passive: false },
+    );
+
+    stage.addEventListener("mousedown", (e) => {
+      if (!lbState || e.button !== 0) return;
+      const imgRect = img.getBoundingClientRect();
+      if (e.shiftKey && imgRect.width > 0 && imgRect.height > 0) {
+        measuring = true;
+        measureStartNormX = (e.clientX - imgRect.left) / imgRect.width;
+        measureStartNormY = (e.clientY - imgRect.top) / imgRect.height;
+        measureStartPxX = measureStartNormX * img.clientWidth;
+        measureStartPxY = measureStartNormY * img.clientHeight;
+        measureBox.hidden = false;
+        measureBox.style.left = `${measureStartPxX}px`;
+        measureBox.style.top = `${measureStartPxY}px`;
+        measureBox.style.width = "0px";
+        measureBox.style.height = "0px";
+      } else {
+        dragging = true;
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
+        origTx = lbState.tx;
+        origTy = lbState.ty;
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!lbState || !dialog.open) return;
+      if (dragging) {
+        lbState.tx = origTx + (e.clientX - dragStartX);
+        lbState.ty = origTy + (e.clientY - dragStartY);
+        applyTransform();
+        return;
+      }
+
+      const imgRect = img.getBoundingClientRect();
+      if (imgRect.width <= 0 || imgRect.height <= 0) return;
+      const normX = (e.clientX - imgRect.left) / imgRect.width;
+      const normY = (e.clientY - imgRect.top) / imgRect.height;
+      const insideImg = normX >= 0 && normX <= 1 && normY >= 0 && normY <= 1;
+
+      if (insideImg) {
+        chX.hidden = false;
+        chY.hidden = false;
+        chX.style.left = `${normX * img.clientWidth}px`;
+        chY.style.top = `${normY * img.clientHeight}px`;
+      } else {
+        chX.hidden = true;
+        chY.hidden = true;
+      }
+
+      if (measuring) {
+        const curPxX = Math.max(0, Math.min(img.clientWidth, normX * img.clientWidth));
+        const curPxY = Math.max(0, Math.min(img.clientHeight, normY * img.clientHeight));
+        measureBox.style.left = `${Math.min(measureStartPxX, curPxX)}px`;
+        measureBox.style.top = `${Math.min(measureStartPxY, curPxY)}px`;
+        measureBox.style.width = `${Math.abs(curPxX - measureStartPxX)}px`;
+        measureBox.style.height = `${Math.abs(curPxY - measureStartPxY)}px`;
+
+        if (lbState.meta && lbState.meta.axes.length > 0) {
+          const p1 = mapNormToAxes(measureStartNormX, measureStartNormY, lbState.meta.axes);
+          const p2 = mapNormToAxes(normX, normY, lbState.meta.axes);
+          if (p1 && p2) {
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const slope = dx !== 0 ? dy / dx : NaN;
+            const summary = `Δx = ${formatCoordVal(dx)}, Δy = ${formatCoordVal(dy)}` +
+              (Number.isFinite(slope) ? `, Δy/Δx = ${formatCoordVal(slope)}` : "");
+            lbState.lastCoordText = summary;
+            coordsEl.textContent = summary;
+          }
+        }
+        return;
+      }
+
+      if (insideImg && lbState.meta && lbState.meta.axes.length > 0) {
+        const mapped = mapNormToAxes(normX, normY, lbState.meta.axes);
+        if (mapped) {
+          const txt = `x = ${formatCoordVal(mapped.x)}, y = ${formatCoordVal(mapped.y)}`;
+          lbState.lastCoordText = `(${formatCoordVal(mapped.x)}, ${formatCoordVal(mapped.y)})`;
+          coordsEl.textContent = txt;
+        }
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      dragging = false;
+      measuring = false;
+    });
+
+    $("btn-lb-reset-zoom").addEventListener("click", () => {
+      if (!lbState) return;
+      lbState.scale = 1;
+      lbState.tx = 0;
+      lbState.ty = 0;
+      measureBox.hidden = true;
+      applyTransform();
+    });
+
+    $("btn-lb-copy-coords").addEventListener("click", async () => {
+      if (!lbState?.lastCoordText) return;
+      try {
+        await navigator.clipboard.writeText(lbState.lastCoordText);
+        deps.setStatus(`Copied ${lbState.lastCoordText}`);
+      } catch {
+        // Ignore clipboard errors
+      }
+    });
+
+    $("btn-lb-pin").addEventListener("click", () => {
+      if (!lbState) return;
+      pinPlotItem(lbState.b64, lbState.meta, lbState.title);
+    });
+
+    $("btn-lb-save-png").addEventListener("click", async () => {
+      if (!lbState) return;
+      const def = lbState.cell
+        ? deps.getPlotDefaultPath(lbState.cell, lbState.cellIdx, lbState.plotIdx, lbState.totalPlots, "png")
+        : "plot.png";
+      const saved = await backend.savePlotPng(lbState.b64, def);
+      if (saved) {
+        deps.rememberPlotDir(saved);
+        deps.setStatus(`Saved plot to ${saved}`);
+      }
+    });
+
+    $("btn-lb-save-svg").addEventListener("click", async () => {
+      if (!lbState?.meta?.svg) return;
+      const def = lbState.cell
+        ? deps.getPlotDefaultPath(lbState.cell, lbState.cellIdx, lbState.plotIdx, lbState.totalPlots, "svg")
+        : "plot.svg";
+      const saved = await backend.savePlotSvg(lbState.meta.svg, def);
+      if (saved) {
+        deps.rememberPlotDir(saved);
+        deps.setStatus(`Saved vector plot to ${saved}`);
+      }
+    });
+
+    $("btn-lb-save-pdf").addEventListener("click", async () => {
+      if (!lbState?.meta?.pdf) return;
+      const def = lbState.cell
+        ? deps.getPlotDefaultPath(lbState.cell, lbState.cellIdx, lbState.plotIdx, lbState.totalPlots, "pdf")
+        : "plot.pdf";
+      const saved = await backend.savePlotPdf(lbState.meta.pdf, def);
+      if (saved) {
+        deps.rememberPlotDir(saved);
+        deps.setStatus(`Saved PDF plot to ${saved}`);
+      }
+    });
+
+    $("btn-lb-toggle-repl").addEventListener("click", () => {
+      const replAside = $("plot-lightbox-repl");
+      replAside.hidden = !replAside.hidden;
+      if (!replAside.hidden) {
+        plotReplEditorView?.focus();
+      }
+    });
+
+    const replEditorHost = $("plot-repl-editor");
+    plotReplEditorView = createEditor({
+      parent: replEditorHost,
+      doc: "",
+      keys: [
+        { key: "Mod-Enter", run: () => (void runPlotReplCommand(), true) },
+        { key: "Shift-Enter", run: () => (void runPlotReplCommand(), true) },
+      ],
+      pythonAssist: {
+        isEnabled: () => dialog.open,
+        getDocSource: () =>
+          deps.getCells()
+            .filter((c) => c.kind === "code")
+            .map((c) => c.view.state.doc.toString())
+            .join("\n\n"),
+        getVariableDescription: (varName) => {
+          const map = deps.scanVariableDescriptionsInCells();
+          return map.get(varName) ?? map.get(replaceSymbolsInIdent(varName));
+        },
+        complete: (req) =>
+          backend.inTauri ? backend.completePython(req) : Promise.resolve([]),
+        signature: (req) =>
+          backend.inTauri ? backend.signaturePython(req) : Promise.resolve(null),
+      },
+    });
+
+    $("btn-plot-repl-run").addEventListener("click", () => {
+      void runPlotReplCommand();
+    });
+
+    $("btn-plot-repl-reset").addEventListener("click", () => {
+      void resetPlotReplFigure();
+    });
+
+    const qcTitle = $<HTMLInputElement>("plot-qc-title");
+    const qcXLabel = $<HTMLInputElement>("plot-qc-xlabel");
+    const qcYLabel = $<HTMLInputElement>("plot-qc-ylabel");
+    const applyTitle = () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax || qcTitle.value === (ax.title ?? "")) return;
+      void runPlotReplSnippet(`ax.set_title(${pyQuoteStr(qcTitle.value)})`);
+    };
+    const applyXLabel = () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax || qcXLabel.value === (ax.xlabel ?? "")) return;
+      void runPlotReplSnippet(`ax.set_xlabel(${pyQuoteStr(qcXLabel.value)})`);
+    };
+    const applyYLabel = () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax || qcYLabel.value === (ax.ylabel ?? "")) return;
+      void runPlotReplSnippet(`ax.set_ylabel(${pyQuoteStr(qcYLabel.value)})`);
+    };
+
+    for (const [inputEl, applyFn] of [
+      [qcTitle, applyTitle],
+      [qcXLabel, applyXLabel],
+      [qcYLabel, applyYLabel],
+    ] as const) {
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyFn();
+          inputEl.blur();
+        }
+      });
+      inputEl.addEventListener("change", () => applyFn());
+    }
+
+    $("plot-qc-grid").addEventListener("click", () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax) return;
+      const nextGrid = !ax.grid;
+      void runPlotReplSnippet(nextGrid ? "ax.grid(True, alpha=0.35)" : "ax.grid(False)");
+    });
+
+    $("plot-qc-xscale").addEventListener("click", () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax) return;
+      const nextScale = ax.xscale === "log" ? "linear" : "log";
+      void runPlotReplSnippet(`ax.set_xscale('${nextScale}')`);
+    });
+
+    $("plot-qc-yscale").addEventListener("click", () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax) return;
+      const nextScale = ax.yscale === "log" ? "linear" : "log";
+      void runPlotReplSnippet(`ax.set_yscale('${nextScale}')`);
+    });
+
+    $<HTMLSelectElement>("plot-qc-legend").addEventListener("change", (e) => {
+      const val = (e.target as HTMLSelectElement).value;
+      if (val === "off") {
+        void runPlotReplSnippet("if ax.get_legend(): ax.get_legend().remove()");
+      } else if (val === "outside") {
+        void runPlotReplSnippet("ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')");
+      } else {
+        void runPlotReplSnippet(`ax.legend(loc='${val}')`);
+      }
+    });
+
+    $<HTMLSelectElement>("plot-qc-fontsize").addEventListener("change", (e) => {
+      const size = Number((e.target as HTMLSelectElement).value) || 10;
+      const titleSize = size + 2;
+      const tickSize = Math.max(6, size - 1);
+      void runPlotReplSnippet(
+        `ax.title.set_fontsize(${titleSize}); ax.xaxis.label.set_fontsize(${size}); ax.yaxis.label.set_fontsize(${size}); ax.tick_params(labelsize=${tickSize})`,
+      );
+    });
+
+    $("btn-plot-repl-copy-code").addEventListener("click", async () => {
+      const plotId = lbState?.meta?.plot_id;
+      const st = plotId ? plotReplStates.get(plotId) : undefined;
+      if (!st || st.history.length === 0) return;
+      const codeText = st.history.join("\n");
+      try {
+        await navigator.clipboard.writeText(codeText);
+        const btn = $<HTMLButtonElement>("btn-plot-repl-copy-code");
+        const orig = btn.textContent;
+        btn.textContent = "✓ Copied";
+        setTimeout(() => {
+          btn.textContent = orig;
+        }, 1200);
+        deps.setStatus("Copied figure edit code to clipboard");
+      } catch {
+        // Ignore clipboard errors
+      }
+    });
+
+    $("btn-lb-close").addEventListener("click", () => dialog.close());
+  }
+  initPlotLightbox();
+
+
+  return {
+    pinPlotItem,
+    openPlotLightbox,
+    clearPlotReplStates: () => plotReplStates.clear(),
+  };
+}
