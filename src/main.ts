@@ -3302,7 +3302,6 @@ interface FileClipboardItem {
 let fileClipboard: FileClipboardItem | null = null;
 let selectedTreePath: string | null = null;
 let selectedTreeIsDir = false;
-let selectedTreeIsRoot = false;
 
 fileTreeEl.tabIndex = 0;
 
@@ -3314,10 +3313,9 @@ function syncTreeSelectionAndCutClasses() {
   }
 }
 
-function selectTreeEntry(path: string, isDir: boolean, isRoot = false) {
+function selectTreeEntry(path: string, isDir: boolean, _isRoot = false) {
   selectedTreePath = path;
   selectedTreeIsDir = isDir;
-  selectedTreeIsRoot = isRoot;
   syncTreeSelectionAndCutClasses();
 }
 
@@ -3343,6 +3341,18 @@ function remapMovedOrRenamedPath(oldPath: string, newPath: string, isDir: boolea
       expandedDirs.add(dir);
     }
   }
+  let rootsChanged = false;
+  workspaceRoots = workspaceRoots.map((r) => {
+    const mapped = remapPathPrefix(r.path, oldPath, newPath, isDir);
+    if (mapped !== r.path) {
+      rootsChanged = true;
+      return { ...r, path: mapped };
+    }
+    return r;
+  });
+  if (rootsChanged) {
+    syncRootDirFromWorkspace();
+  }
 }
 
 function copyTreeEntry(path: string, isDir: boolean) {
@@ -3366,7 +3376,6 @@ async function pasteIntoDir(targetDir: string) {
       expandedDirs.add(targetDir);
       selectedTreePath = destPath;
       selectedTreeIsDir = clip.isDir;
-      selectedTreeIsRoot = false;
       await refreshFileTree();
       setStatus(`Pasted ${getBasename(destPath)}`);
     } else {
@@ -3376,7 +3385,6 @@ async function pasteIntoDir(targetDir: string) {
       expandedDirs.add(targetDir);
       selectedTreePath = destPath;
       selectedTreeIsDir = clip.isDir;
-      selectedTreeIsRoot = false;
       renderTabsBar();
       updateTitle();
       saveSessionState();
@@ -3393,9 +3401,15 @@ async function duplicateTreeEntry(path: string, isDir: boolean) {
   if (!parentDir) return;
   try {
     const destPath = await backend.copyPath(path, parentDir);
+    const wasFileRoot = !isDir && workspaceRoots.some((r) => r.kind === "file" && r.path === path);
+    if (wasFileRoot) {
+      const res = addWorkspaceRoot(workspaceRoots, { path: destPath, kind: "file" });
+      workspaceRoots = res.roots;
+      syncRootDirFromWorkspace();
+      saveSessionState();
+    }
     selectedTreePath = destPath;
     selectedTreeIsDir = isDir;
-    selectedTreeIsRoot = false;
     await refreshFileTree();
     setStatus(`Duplicated to ${getBasename(destPath)}`);
   } catch (e) {
@@ -3415,43 +3429,34 @@ function buildFileOpsMenuActions(
   targetPath: string,
   isDir: boolean,
   targetPasteDir: string,
-  isWorkspaceRoot = false,
 ): MenuAction[] {
-  const actions: MenuAction[] = [];
-  if (!isWorkspaceRoot) {
-    actions.push(
-      {
-        label: "Copy",
-        shortcut: `${MOD_SYMBOL}C`,
-        run: () => copyTreeEntry(targetPath, isDir),
-      },
-      {
-        label: "Cut",
-        shortcut: `${MOD_SYMBOL}X`,
-        run: () => cutTreeEntry(targetPath, isDir),
-      },
-    );
-  }
-  actions.push({
-    label: "Paste",
-    shortcut: `${MOD_SYMBOL}V`,
-    disabled: !fileClipboard,
-    run: () => void pasteIntoDir(targetPasteDir),
-  });
-  if (!isWorkspaceRoot) {
-    actions.push({
+  return [
+    {
+      label: "Copy",
+      shortcut: `${MOD_SYMBOL}C`,
+      run: () => copyTreeEntry(targetPath, isDir),
+    },
+    {
+      label: "Cut",
+      shortcut: `${MOD_SYMBOL}X`,
+      run: () => cutTreeEntry(targetPath, isDir),
+    },
+    {
+      label: "Paste",
+      shortcut: `${MOD_SYMBOL}V`,
+      disabled: !fileClipboard,
+      run: () => void pasteIntoDir(targetPasteDir),
+    },
+    {
       label: "Duplicate",
       run: () => void duplicateTreeEntry(targetPath, isDir),
-    });
-  }
-  actions.push(
+    },
     { separator: true },
     {
       label: REVEAL_IN_FOLDER_LABEL,
       run: () => void revealPathInFolder(targetPath),
     },
-  );
-  return actions;
+  ];
 }
 
 async function promptRenameEntry(entry: backend.DirEntryItem) {
@@ -3487,6 +3492,11 @@ async function confirmDeleteEntry(entry: backend.DirEntryItem) {
     await backend.deletePath(entry.path);
     const openTab = tabs.find((t) => t.path === entry.path);
     if (openTab) closeTab(openTab.id);
+    if (!entry.is_dir && workspaceRoots.some((r) => r.kind === "file" && r.path === entry.path)) {
+      workspaceRoots = removeWorkspaceRoot(workspaceRoots, entry.path, "file");
+      syncRootDirFromWorkspace();
+      saveSessionState();
+    }
     await refreshFileTree();
     setStatus(`Deleted ${entry.name}`);
   } catch (e) {
@@ -3616,8 +3626,13 @@ function appendFileRow(
     }
     if (workspaceRoot) {
       actions.push(
+        { label: "New File…", run: () => promptNewFileIn(parentDir) },
+        { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
         { separator: true },
-        { label: REVEAL_IN_FOLDER_LABEL, run: () => void revealPathInFolder(entry.path) },
+        ...buildFileOpsMenuActions(entry.path, false, parentDir),
+        { separator: true },
+        { label: "Rename…", run: () => promptRenameEntry(entry) },
+        { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
         { separator: true },
         { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(workspaceRoot) },
         { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(workspaceRoot) },
@@ -3627,7 +3642,7 @@ function appendFileRow(
         { label: "New File…", run: () => promptNewFileIn(parentDir) },
         { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
         { separator: true },
-        ...buildFileOpsMenuActions(entry.path, false, parentDir, false),
+        ...buildFileOpsMenuActions(entry.path, false, parentDir),
         { separator: true },
         { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
         { label: "Rename…", run: () => promptRenameEntry(entry) },
@@ -3718,7 +3733,7 @@ function appendFolderRootNode(root: WorkspaceRoot) {
       { label: "New File…", run: () => promptNewFileIn(root.path) },
       { label: "New Folder…", run: () => promptNewFolderIn(root.path) },
       { separator: true },
-      ...buildFileOpsMenuActions(root.path, true, root.path, true),
+      ...buildFileOpsMenuActions(root.path, true, root.path),
       { separator: true },
       { label: "Rename Workspace Label…", run: () => void promptRenameWorkspaceRoot(root) },
       { label: "Remove from Workspace", run: () => void removeRootFromWorkspace(root) },
@@ -3835,7 +3850,7 @@ async function renderTreeBranch(container: HTMLElement, dirPath: string, depth: 
           { label: "New File…", run: () => promptNewFileIn(entry.path) },
           { label: "New Folder…", run: () => promptNewFolderIn(entry.path) },
           { separator: true },
-          ...buildFileOpsMenuActions(entry.path, true, entry.path, false),
+          ...buildFileOpsMenuActions(entry.path, true, entry.path),
           { separator: true },
           { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
           { label: "Rename…", run: () => promptRenameEntry(entry) },
@@ -3902,13 +3917,13 @@ fileTreeEl.addEventListener("keydown", (e) => {
   if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === "c") {
-    if (selectedTreePath && !selectedTreeIsRoot) {
+    if (selectedTreePath) {
       e.preventDefault();
       e.stopPropagation();
       copyTreeEntry(selectedTreePath, selectedTreeIsDir);
     }
   } else if (key === "x") {
-    if (selectedTreePath && !selectedTreeIsRoot) {
+    if (selectedTreePath) {
       e.preventDefault();
       e.stopPropagation();
       cutTreeEntry(selectedTreePath, selectedTreeIsDir);
@@ -3927,7 +3942,7 @@ fileTreeEl.addEventListener("keydown", (e) => {
       }
     }
   } else if (key === "d") {
-    if (selectedTreePath && !selectedTreeIsRoot) {
+    if (selectedTreePath) {
       e.preventDefault();
       e.stopPropagation();
       void duplicateTreeEntry(selectedTreePath, selectedTreeIsDir);
