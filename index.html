@@ -576,27 +576,28 @@
               >📌</button>
             </div>
           </div>
-          <div id="ai-chat-history-panel" class="ai-chat-history-panel" hidden aria-label="AI Chat History">
-            <div class="ai-chat-history-search-row">
-              <input
-                id="ai-chat-session-search"
-                type="search"
-                class="ai-chat-session-search"
-                placeholder="Search chats by title or message…"
-                aria-label="Search chat sessions"
-              />
-              <button
-                id="btn-ai-history-close"
-                type="button"
-                class="sidebar-icon-btn"
-                title="Back to active chat"
-                aria-label="Close chat history"
-              >✕</button>
+          <div class="ai-chat-body">
+            <div id="ai-chat-history-panel" class="ai-chat-history-panel" hidden aria-label="AI Chat History">
+              <div class="ai-chat-history-search-row">
+                <input
+                  id="ai-chat-session-search"
+                  type="search"
+                  class="ai-chat-session-search"
+                  placeholder="Search chats by title or message…"
+                  aria-label="Search chat sessions"
+                />
+                <button
+                  id="btn-ai-history-close"
+                  type="button"
+                  class="sidebar-icon-btn"
+                  title="Close chat history"
+                  aria-label="Close chat history"
+                >✕</button>
+              </div>
+              <div id="ai-chat-history-list" class="ai-chat-history-list" role="list"></div>
             </div>
-            <div id="ai-chat-history-list" class="ai-chat-history-list" role="list"></div>
-          </div>
-          <div id="ai-chat-messages" class="ai-chat-messages"></div>
-          <div id="ai-chat-composer" class="ai-chat-composer">
+            <div id="ai-chat-messages" class="ai-chat-messages"></div>
+            <div id="ai-chat-composer" class="ai-chat-composer">
             <div id="ai-chat-attachments" class="ai-chat-attachments" hidden></div>
             <div class="ai-chat-composer-opts">
               <label class="ai-chat-ctx-toggle" title="Include current notebook cells and exported variables in the conversation context">
@@ -627,6 +628,7 @@
               <button id="btn-ai-chat-voice" type="button" class="ai-chat-voice-btn" title="Hold to Speak (Push-to-Talk into chat)">🎙️</button>
               <button id="btn-ai-chat-send" type="button" class="primary ai-chat-send-btn">Send ↵</button>
             </div>
+          </div>
           </div>
         </aside>
       </div>
@@ -1077,6 +1079,7 @@
               <span class="plot-repl-shortcut-hint">Shift+Enter / ⌘Enter to run on <code>fig</code>, <code>ax</code></span>
               <button type="button" id="btn-plot-repl-run" class="primary plot-repl-run-btn">▶ Run</button>
             </div>
+          </div>
           </div>
         </aside>
       </div>

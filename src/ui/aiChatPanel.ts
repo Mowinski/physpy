@@ -760,7 +760,6 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     const btnRenameActive = $<HTMLButtonElement>("btn-ai-rename-active");
     const historyPanel = $("ai-chat-history-panel");
     const messagesEl = $("ai-chat-messages");
-    const composerEl = $("ai-chat-composer");
     const btnSend = $<HTMLButtonElement>("btn-ai-chat-send");
     const btnNew = $<HTMLButtonElement>("btn-ai-new-session");
     const btnDelete = $<HTMLButtonElement>("btn-ai-delete-session");
@@ -784,12 +783,9 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     btnPinActive.title = isPinned ? "Unpin active session" : "Pin active session";
 
     historyPanel.hidden = !historyOpen;
-    messagesEl.hidden = historyOpen;
-    composerEl.hidden = historyOpen;
 
     if (historyOpen) {
       renderHistoryList();
-      return;
     }
 
     messagesEl.innerHTML = "";
@@ -1162,6 +1158,16 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
 
     const activeRenameInput = $<HTMLInputElement>("ai-chat-active-rename-input");
     const historyToggleBtn = $<HTMLButtonElement>("btn-ai-history-toggle");
+    const historyPanelEl = $("ai-chat-history-panel");
+    document.addEventListener("pointerdown", (e) => {
+      if (!historyOpen) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (historyPanelEl.contains(target) || historyToggleBtn.contains(target)) return;
+      const deleteDialogEl = document.getElementById("ai-delete-session-dialog");
+      if (deleteDialogEl && deleteDialogEl.contains(target)) return;
+      toggleHistoryPanel(false);
+    });
     let activeRenameFinished = false;
     const finishActiveRename = (commit: boolean) => {
       if (activeRenameFinished) return;
