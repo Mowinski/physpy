@@ -38,6 +38,7 @@ export interface CellState {
   debugFilenameEl: HTMLElement;
   debugLocalsEl: HTMLDivElement;
   btnAi: HTMLButtonElement;
+  btnProofread: HTMLButtonElement;
   aiWrap: HTMLDivElement;
   aiPromptInput: HTMLTextAreaElement;
   aiOpen: boolean;
