@@ -35,22 +35,42 @@ pub(crate) fn read_binary_file(path: String, base_dir: Option<String>) -> Result
 
 #[tauri::command]
 pub(crate) fn write_file(path: String, contents: String) -> Result<(), String> {
-    std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
+    crate::logger::debug("fs", &format!("Writing file: {path} ({} bytes)", contents.len()));
+    std::fs::write(&path, contents).map_err(|e| {
+        let msg = format!("{path}: {e}");
+        crate::logger::error("fs", &format!("Failed to write file: {msg}"));
+        msg
+    })
 }
 
 #[tauri::command]
 pub(crate) fn write_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))
+    crate::logger::debug("fs", &format!("Writing binary file: {path} ({} bytes)", bytes.len()));
+    std::fs::write(&path, bytes).map_err(|e| {
+        let msg = format!("{path}: {e}");
+        crate::logger::error("fs", &format!("Failed to write binary file: {msg}"));
+        msg
+    })
 }
 
 #[tauri::command]
 pub(crate) fn create_dir(path: String) -> Result<(), String> {
-    std::fs::create_dir_all(&path).map_err(|e| format!("{path}: {e}"))
+    crate::logger::info("fs", &format!("Creating directory: {path}"));
+    std::fs::create_dir_all(&path).map_err(|e| {
+        let msg = format!("{path}: {e}");
+        crate::logger::error("fs", &format!("Failed to create directory: {msg}"));
+        msg
+    })
 }
 
 #[tauri::command]
 pub(crate) fn rename_path(from: String, to: String) -> Result<(), String> {
-    std::fs::rename(&from, &to).map_err(|e| format!("{from} -> {to}: {e}"))?;
+    crate::logger::info("fs", &format!("Renaming path: {from} -> {to}"));
+    std::fs::rename(&from, &to).map_err(|e| {
+        let msg = format!("{from} -> {to}: {e}");
+        crate::logger::error("fs", &format!("Failed to rename path: {msg}"));
+        msg
+    })?;
     let mut map = load_file_interpreters_map();
     if let Some(py) = map.remove(from.trim()) {
         map.insert(to.trim().to_string(), py);
@@ -61,11 +81,20 @@ pub(crate) fn rename_path(from: String, to: String) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn delete_path(path: String) -> Result<(), String> {
+    crate::logger::info("fs", &format!("Deleting path: {path}"));
     let p = Path::new(&path);
     if p.is_dir() {
-        std::fs::remove_dir_all(p).map_err(|e| format!("{path}: {e}"))?;
+        std::fs::remove_dir_all(p).map_err(|e| {
+            let msg = format!("{path}: {e}");
+            crate::logger::error("fs", &format!("Failed to delete directory: {msg}"));
+            msg
+        })?;
     } else {
-        std::fs::remove_file(p).map_err(|e| format!("{path}: {e}"))?;
+        std::fs::remove_file(p).map_err(|e| {
+            let msg = format!("{path}: {e}");
+            crate::logger::error("fs", &format!("Failed to delete file: {msg}"));
+            msg
+        })?;
     }
     let mut map = load_file_interpreters_map();
     if map.remove(path.trim()).is_some() {
