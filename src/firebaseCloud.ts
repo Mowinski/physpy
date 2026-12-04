@@ -245,6 +245,8 @@ export interface CloudAiAssistParams {
   exports: Record<string, string>;
   extraSystemPrompt?: string;
   model?: string;
+  mode?: "code" | "proofread";
+  format?: "markdown" | "latex";
 }
 
 export interface CloudAiAssistResult {

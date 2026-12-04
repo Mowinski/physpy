@@ -159,6 +159,8 @@ function getLatexEditor(): LatexEditorController {
       onBlur: () => handleEditorBlur(),
       setStatus: (msg) => setStatus(msg),
       onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
+      openContextMenu: (x, y, items) => openContextMenu(x, y, items),
+      getExtraSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
     });
   }
   return latexEditor;

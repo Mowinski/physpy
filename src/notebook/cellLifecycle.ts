@@ -6,6 +6,11 @@ import {
   type VariableHoverInfo,
 } from "../editor/setup";
 import { callCloudAiAssist } from "../firebaseCloud";
+import {
+  formatProofreadTokenSuffix,
+  renderProofreadDiffElement,
+  requestCloudProofread,
+} from "../proofreadDiff";
 import { renderMarkdownWithLatex } from "../markdownLatex";
 import { replaceSymbolsInIdent } from "../editor/symbols";
 import { findVariableAtOffset, getExportedNamesInCell } from "../refactor";
@@ -550,6 +555,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.mediaWrap.hidden = true;
       cell.depsWrap.hidden = true;
       cell.btnAi.hidden = false;
+      cell.btnProofread.hidden = true;
       cell.btnDebug.hidden = false;
       cell.aiWrap.hidden = !cell.aiOpen;
       cell.btnRun.innerHTML = "▶ Run <kbd>⌘↵</kbd>";
@@ -559,6 +565,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.mediaWrap.hidden = true;
       cell.outputWrap.hidden = true;
       cell.btnAi.hidden = true;
+      cell.btnProofread.hidden = false;
       cell.btnDebug.hidden = true;
       cell.aiWrap.hidden = true;
       updateMarkdownPreview(cell);
@@ -577,6 +584,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.mediaWrap.hidden = true;
       cell.outputWrap.hidden = true;
       cell.btnAi.hidden = true;
+      cell.btnProofread.hidden = true;
       cell.btnDebug.hidden = true;
       cell.aiWrap.hidden = true;
       cell.depsWrap.hidden = false;
@@ -590,6 +598,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.mdPreviewEl.hidden = true;
       cell.outputWrap.hidden = true;
       cell.btnAi.hidden = true;
+      cell.btnProofread.hidden = true;
       cell.btnDebug.hidden = true;
       cell.aiWrap.hidden = true;
       cell.mediaWrap.hidden = false;
@@ -665,6 +674,13 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     btnAi.innerHTML = "✨ AI <kbd>⌘K</kbd>";
     btnAi.title = "Ask Gemini AI to edit or generate code for this cell (Cmd+K)";
 
+    const btnProofread = document.createElement("button");
+    btnProofread.type = "button";
+    btnProofread.className = "cell-btn ai";
+    btnProofread.textContent = "✨ Pisownia i styl";
+    btnProofread.title = "Sprawdź pisownię i styl (AI) — plan Pro";
+    btnProofread.hidden = true;
+
     const btnRun = document.createElement("button");
     btnRun.type = "button";
     btnRun.className = "cell-btn run";
@@ -704,7 +720,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     btnDel.textContent = "✕";
     btnDel.title = "Delete cell";
 
-    actions.append(btnAi, btnDebug, btnRun, btnAdd, btnUp, btnDown, btnDel);
+    actions.append(btnAi, btnProofread, btnDebug, btnRun, btnAdd, btnUp, btnDown, btnDel);
     header.append(btnCollapse, badgeEl, kindSelect, titleInput, collapseSummaryEl, actions);
 
     // Step Debugger Control Bar
@@ -880,6 +896,47 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     aiProposal.append(aiProposalHeader, aiPreviewPre);
     aiWrap.append(aiPromptRow, aiStatusBar, aiProposal);
 
+    // Proofread (Markdown AI style & grammar diff) drawer
+    const proofreadWrap = document.createElement("div");
+    proofreadWrap.className = "cell-ai-wrap proofread-wrap";
+    proofreadWrap.hidden = true;
+
+    const proofreadStatusBar = document.createElement("div");
+    proofreadStatusBar.className = "cell-ai-status";
+    proofreadStatusBar.hidden = true;
+
+    const proofreadProposal = document.createElement("div");
+    proofreadProposal.className = "cell-ai-proposal";
+    proofreadProposal.hidden = true;
+
+    const proofreadHeader = document.createElement("div");
+    proofreadHeader.className = "cell-ai-proposal-header";
+
+    const proofreadExplanation = document.createElement("span");
+    proofreadExplanation.className = "cell-ai-explanation";
+
+    const proofreadActions = document.createElement("div");
+    proofreadActions.className = "cell-ai-proposal-actions";
+
+    const btnProofreadAccept = document.createElement("button");
+    btnProofreadAccept.type = "button";
+    btnProofreadAccept.className = "cell-btn run";
+    btnProofreadAccept.textContent = "✓ Akceptuj";
+
+    const btnProofreadReject = document.createElement("button");
+    btnProofreadReject.type = "button";
+    btnProofreadReject.className = "cell-btn";
+    btnProofreadReject.textContent = "✕ Odrzuć";
+
+    proofreadActions.append(btnProofreadAccept, btnProofreadReject);
+    proofreadHeader.append(proofreadExplanation, proofreadActions);
+
+    const proofreadDiffHost = document.createElement("div");
+    proofreadDiffHost.className = "proofread-diff-host";
+
+    proofreadProposal.append(proofreadHeader, proofreadDiffHost);
+    proofreadWrap.append(proofreadStatusBar, proofreadProposal);
+
     // Packages / Dependencies toolbar & view
     const depsWrap = document.createElement("div");
     depsWrap.className = "cell-deps-wrap";
@@ -1032,7 +1089,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     latexWrap.hidden = true;
 
     outputWrap.append(outputActions, exportedBar, latexWrap, outputPre, tablesWrap, plotsWrap);
-    card.append(header, debugBar, aiWrap, depsWrap, editorHost, mdPreviewEl, mediaWrap, outputWrap);
+    card.append(header, debugBar, aiWrap, proofreadWrap, depsWrap, editorHost, mdPreviewEl, mediaWrap, outputWrap);
 
     const view = createEditor({
       parent: editorHost,
@@ -1133,6 +1190,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       debugFilenameEl,
       debugLocalsEl,
       btnAi,
+      btnProofread,
       aiWrap,
       aiPromptInput,
       aiOpen: false,
@@ -1329,6 +1387,66 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     btnAi.addEventListener("click", () => openAiPanel());
     btnAiClose.addEventListener("click", () => openAiPanel(false));
     btnAiGenerate.addEventListener("click", () => void runAiRequest());
+
+    let pendingProofread: { from: number; to: number; text: string } | null = null;
+
+    const runMarkdownProofread = async () => {
+      if (state.kind !== "markdown") return;
+      const sel = state.view.state.selection.main;
+      const hasSelection = state.mdEditing && sel.from !== sel.to;
+      const from = hasSelection ? sel.from : 0;
+      const to = hasSelection ? sel.to : state.view.state.doc.length;
+      const originalText = state.view.state.doc.sliceString(from, to);
+
+      proofreadWrap.hidden = false;
+      proofreadProposal.hidden = true;
+      proofreadStatusBar.hidden = false;
+      proofreadStatusBar.className = "cell-ai-status loading";
+      proofreadStatusBar.textContent = "Sprawdzanie pisowni i stylu (AI)…";
+      btnProofread.disabled = true;
+
+      try {
+        const res = await requestCloudProofread({
+          text: originalText,
+          format: "markdown",
+          extraSystemPrompt: deps.getActiveAiSystemPrompt(),
+        });
+        pendingProofread = { from, to, text: res.code };
+        proofreadStatusBar.hidden = true;
+        proofreadExplanation.textContent =
+          (res.explanation || "Propozycja korekty językowej i stylistycznej") +
+          formatProofreadTokenSuffix(res);
+        proofreadDiffHost.innerHTML = "";
+        proofreadDiffHost.append(renderProofreadDiffElement(originalText, res.code));
+        btnProofreadAccept.disabled = res.code === originalText;
+        proofreadProposal.hidden = false;
+      } catch (err) {
+        proofreadStatusBar.hidden = false;
+        proofreadStatusBar.className = "cell-ai-status error";
+        proofreadStatusBar.textContent = err instanceof Error ? err.message : String(err);
+      } finally {
+        btnProofread.disabled = false;
+      }
+    };
+
+    btnProofread.addEventListener("click", () => void runMarkdownProofread());
+    btnProofreadAccept.addEventListener("click", () => {
+      if (!pendingProofread) return;
+      const { from, to, text } = pendingProofread;
+      state.view.dispatch({
+        changes: { from, to, insert: text },
+      });
+      pendingProofread = null;
+      proofreadWrap.hidden = true;
+      if (!state.mdEditing) {
+        updateMarkdownPreview(state);
+      }
+      markDirty();
+    });
+    btnProofreadReject.addEventListener("click", () => {
+      pendingProofread = null;
+      proofreadWrap.hidden = true;
+    });
 
     const cellVoiceRecorder = new PushToTalkRecorder();
     let cellVoiceBusy = false;
@@ -1664,6 +1782,14 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
           shortcut: state.kind === "media" ? undefined : "⌘↵",
           run: () => void deps.runSingleCell(state, false),
         },
+        ...(state.kind === "markdown"
+          ? [
+              {
+                label: "✨ Sprawdź pisownię i styl (AI)",
+                run: () => void runMarkdownProofread(),
+              },
+            ]
+          : []),
         {
           label: "🐞 Debug Cell",
           shortcut: "⇧⌘D",

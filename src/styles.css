@@ -3416,6 +3416,67 @@ dialog.matrix-modal::backdrop {
   white-space: pre-wrap;
 }
 
+.latex-proofread-wrap {
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  border-bottom: 1px solid #35384a;
+}
+
+.proofread-diff-host {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.proofread-diff-view {
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: 1.45;
+  padding: 6px 0;
+}
+
+.proofread-diff-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #98c379;
+}
+
+.proofread-diff-line {
+  display: flex;
+  gap: 8px;
+  padding: 1px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.proofread-diff-line.is-add {
+  background: rgba(152, 195, 121, 0.16);
+  color: #b8e994;
+}
+
+.proofread-diff-line.is-remove {
+  background: rgba(224, 108, 117, 0.16);
+  color: #f4a4aa;
+}
+
+.proofread-diff-line.is-equal {
+  color: #9da5b4;
+}
+
+.proofread-diff-prefix {
+  user-select: none;
+  flex-shrink: 0;
+  width: 12px;
+  text-align: center;
+  opacity: 0.85;
+}
+
+.proofread-diff-text {
+  flex: 1;
+}
+
 /* --- Cell Step Debugger Styles --- */
 
 .cm-debug-active-line {

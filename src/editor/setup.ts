@@ -33,8 +33,28 @@ let defaultUseTabs = false;
 let defaultTabSize = 4;
 
 function buildCodeModeExtensions(isCode: boolean): Extension[] {
-  if (!isCode) return [];
-  return [physpyIndentService, python(), symbolCompletions, mathSymbols, matrixConcealField, constLinter];
+  if (!isCode) {
+    return [
+      EditorView.contentAttributes.of({
+        spellcheck: "true",
+        autocorrect: "on",
+        autocapitalize: "sentences",
+      }),
+    ];
+  }
+  return [
+    EditorView.contentAttributes.of({
+      spellcheck: "false",
+      autocorrect: "off",
+      autocapitalize: "off",
+    }),
+    physpyIndentService,
+    python(),
+    symbolCompletions,
+    mathSymbols,
+    matrixConcealField,
+    constLinter,
+  ];
 }
 
 export function reconfigureEditorCodeMode(view: EditorView, isCode: boolean): void {
