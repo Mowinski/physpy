@@ -7,9 +7,20 @@ import * as backend from "./backend";
 import {
   createViewer,
   reconfigureEditorIndent,
+  reconfigureEditorKeybindings,
   setDoc,
   setGlobalIndentConfig,
 } from "./editor/setup";
+import {
+  formatKeybindingBadge,
+  formatKeybindingLabel,
+  getKeybinding,
+  loadKeybindingsFromStorage,
+  matchesKeybinding,
+  setKeybindingOverrides,
+  subscribeKeybindings,
+  type KeybindingActionId,
+} from "./keybindingsRegistry";
 import {
 } from "./editor/symbols";
 import { CsvEditorController } from "./csvEditor";
@@ -538,6 +549,7 @@ async function applyHierarchicalConfig(
     }
     await refreshInterpreterBadge();
     applyConstantOverridesEverywhere(cfg.constants ?? {}, true);
+    setKeybindingOverrides(cfg.keybindings ?? {});
     return cfg;
   } catch {
     return null;
@@ -1181,23 +1193,26 @@ backend.onMenuAction((actionId) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (document.activeElement?.hasAttribute("data-kb-recording")) {
+    return;
+  }
   if (executionEngineCtrl.getActiveDebugSession()) {
-    if (e.key === "F10") {
+    if (matchesKeybinding(e, getKeybinding("debug_step_over"))) {
       e.preventDefault();
       void handleDebugAction("step_over");
       return;
     }
-    if (e.key === "F11" && !e.shiftKey) {
+    if (matchesKeybinding(e, getKeybinding("debug_step_into"))) {
       e.preventDefault();
       void handleDebugAction("step_into");
       return;
     }
-    if (e.key === "F11" && e.shiftKey) {
+    if (matchesKeybinding(e, getKeybinding("debug_step_out"))) {
       e.preventDefault();
       void handleDebugAction("step_out");
       return;
     }
-    if (e.key === "F5" && !e.shiftKey) {
+    if (matchesKeybinding(e, getKeybinding("debug_continue"))) {
       e.preventDefault();
       void handleDebugAction("continue");
       return;
@@ -1209,7 +1224,7 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
-  if (e.altKey && e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+  if (matchesKeybinding(e, getKeybinding("voice_ptt"))) {
     e.preventDefault();
     if (!e.repeat) {
       void startVoicePushToTalk(true);
@@ -1217,48 +1232,72 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+  const inCodeMirror = Boolean(document.activeElement?.closest(".cm-editor"));
+
+  if (matchesKeybinding(e, getKeybinding("open_settings"))) {
     e.preventDefault();
     openSettingsTab();
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && !e.shiftKey && !e.altKey) {
+  } else if (matchesKeybinding(e, getKeybinding("find"))) {
     e.preventDefault();
     openGlobalFindBar(false);
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (e.shiftKey || e.altKey)) {
+  } else if (
+    matchesKeybinding(e, getKeybinding("find_and_replace")) ||
+    ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && e.altKey)
+  ) {
     e.preventDefault();
     openGlobalFindBar(true);
-  } else if (e.shiftKey && e.altKey && e.key.toLowerCase() === "f") {
+  } else if (matchesKeybinding(e, getKeybinding("format_notebook"))) {
     e.preventDefault();
     void formatNotebookCells().then((changed) => {
       if (changed) setStatus("Formatted notebook cells");
     });
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && activeTab()?.kind === "settings") {
+  } else if (matchesKeybinding(e, getKeybinding("save_file")) && activeTab()?.kind === "settings") {
     e.preventDefault();
     void saveSettingsScope();
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && (activeTab()?.kind === "csv" || activeTab()?.kind === "latex")) {
+  } else if (matchesKeybinding(e, getKeybinding("save_file")) && (activeTab()?.kind === "csv" || activeTab()?.kind === "latex")) {
     e.preventDefault();
     void saveFile();
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && e.shiftKey) {
-    if (!document.activeElement?.closest(".cm-editor")) {
+  } else if (!inCodeMirror) {
+    if (matchesKeybinding(e, getKeybinding("save_file"))) {
+      e.preventDefault();
+      void saveFile();
+    } else if (matchesKeybinding(e, getKeybinding("new_file"))) {
+      e.preventDefault();
+      createNewTab();
+    } else if (matchesKeybinding(e, getKeybinding("open_file"))) {
+      e.preventDefault();
+      void openFile();
+    } else if (matchesKeybinding(e, getKeybinding("open_folder"))) {
+      e.preventDefault();
+      void changeRootFolder();
+    } else if (matchesKeybinding(e, getKeybinding("close_tab"))) {
+      e.preventDefault();
+      closeTab(activeTabId);
+    } else if (matchesKeybinding(e, getKeybinding("run_all_cells"))) {
+      e.preventDefault();
+      void runAllCells();
+    } else if (matchesKeybinding(e, getKeybinding("toggle_warnings"))) {
       e.preventDefault();
       toggleWarningsDrawer();
-    }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && !e.shiftKey) {
-    if (!document.activeElement?.closest(".cm-editor")) {
+    } else if (matchesKeybinding(e, getKeybinding("toggle_variables"))) {
       e.preventDefault();
       toggleVariablesDrawer();
-    }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "m" && e.shiftKey) {
-    if (!document.activeElement?.closest(".cm-editor")) {
+    } else if (matchesKeybinding(e, getKeybinding("toggle_sidebar"))) {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (matchesKeybinding(e, getKeybinding("toggle_python_preview"))) {
+      e.preventDefault();
+      togglePython();
+    } else if (matchesKeybinding(e, getKeybinding("toggle_ai_chat"))) {
+      e.preventDefault();
+      toggleAiChatPane();
+    } else if (matchesKeybinding(e, getKeybinding("open_matrix_builder"))) {
       e.preventDefault();
       openMatrixDialog();
-    }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e" && e.shiftKey) {
-    if (!document.activeElement?.closest(".cm-editor")) {
+    } else if (matchesKeybinding(e, getKeybinding("export_html"))) {
       e.preventDefault();
       openExportHtmlDialog();
-    }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && e.shiftKey) {
-    if (!document.activeElement?.closest(".cm-editor")) {
+    } else if (matchesKeybinding(e, getKeybinding("debug_cell"))) {
       e.preventDefault();
       debugActiveCell();
     }
@@ -1548,5 +1587,43 @@ const startVoicePushToTalk = voicePttCtrl.startVoicePushToTalk;
 window.addEventListener("beforeunload", () => {
   pdfViewer?.saveCurrentPosition();
 });
+
+function refreshKeybindingHintsInDom(): void {
+  document.querySelectorAll<HTMLElement>("kbd[data-kb]").forEach((kbd) => {
+    const actionId = kbd.dataset.kb as KeybindingActionId | undefined;
+    if (!actionId) return;
+    kbd.textContent = formatKeybindingBadge(getKeybinding(actionId));
+  });
+  document.querySelectorAll<HTMLElement>("[data-kb-title-action]").forEach((el) => {
+    const actionId = el.dataset.kbTitleAction as KeybindingActionId | undefined;
+    const prefix = el.dataset.kbTitlePrefix;
+    if (!actionId || !prefix) return;
+    const label = formatKeybindingLabel(getKeybinding(actionId));
+    if (actionId === "run_cell") {
+      const advLabel = formatKeybindingLabel(getKeybinding("run_cell_and_advance"));
+      el.title = `${prefix} (${label} or ${advLabel})`;
+    } else {
+      el.title = `${prefix} (${label})`;
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-kb-text-action]").forEach((el) => {
+    const actionId = el.dataset.kbTextAction as KeybindingActionId | undefined;
+    const prefix = el.dataset.kbTextPrefix;
+    if (!actionId || !prefix) return;
+    el.textContent = `${prefix} (${formatKeybindingBadge(getKeybinding(actionId))})`;
+  });
+}
+
+subscribeKeybindings(() => {
+  for (const c of cells) {
+    reconfigureEditorKeybindings(c.view);
+  }
+  refreshKeybindingHintsInDom();
+});
+
+if (!backend.inTauri) {
+  setKeybindingOverrides(loadKeybindingsFromStorage());
+}
+refreshKeybindingHintsInDom();
 
 void initializeAppStartup();

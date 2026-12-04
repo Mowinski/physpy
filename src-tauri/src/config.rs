@@ -47,6 +47,8 @@ pub struct AppConfig {
     pub ai_system_prompt: String,
     #[serde(default)]
     pub constants: HashMap<String, f64>,
+    #[serde(default)]
+    pub keybindings: HashMap<String, String>,
     pub resolved_startup_dir: String,
     pub global_config_path: String,
     pub workspace_config_path: Option<String>,
@@ -348,6 +350,12 @@ pub(crate) fn apply_yaml_config_str(yaml_src: &str, base_dir: Option<&Path>, cfg
                     }
                 }
             }
+            _ if full_key.starts_with("keybindings.") => {
+                let action_id = &full_key["keybindings.".len()..];
+                if !action_id.is_empty() && !scalar.is_empty() {
+                    cfg.keybindings.insert(action_id.to_string(), scalar);
+                }
+            }
             _ => {}
         }
     }
@@ -394,6 +402,7 @@ pub(crate) fn resolve_hierarchical_config(workspace_dir: Option<String>) -> AppC
         ai_api_key: String::new(),
         ai_system_prompt: String::new(),
         constants: HashMap::new(),
+        keybindings: HashMap::new(),
         resolved_startup_dir: default_startup,
         global_config_path: global_config_file.to_string_lossy().into_owned(),
         workspace_config_path: None,
@@ -479,6 +488,17 @@ ai_system_prompt: \"{escaped_sys}\"\n",
             }
         }
     }
+    if !cfg.keybindings.is_empty() {
+        out.push_str("\n# 9. Keybindings Overrides\nkeybindings:\n");
+        let mut keys: Vec<&String> = cfg.keybindings.keys().collect();
+        keys.sort();
+        for k in keys {
+            if let Some(v) = cfg.keybindings.get(k) {
+                let escaped_val = v.replace('\\', "\\\\").replace('"', "\\\"");
+                out.push_str(&format!("  {k}: \"{escaped_val}\"\n"));
+            }
+        }
+    }
     out
 }
 
@@ -551,6 +571,7 @@ pub(crate) fn read_config_scope(
             ai_api_key: String::new(),
             ai_system_prompt: String::new(),
             constants: HashMap::new(),
+            keybindings: HashMap::new(),
             resolved_startup_dir: effective.resolved_startup_dir.clone(),
             global_config_path: effective.global_config_path.clone(),
             workspace_config_path: effective.workspace_config_path.clone(),

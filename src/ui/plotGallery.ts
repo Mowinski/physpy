@@ -964,8 +964,8 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       parent: replEditorHost,
       doc: "",
       keys: [
-        { key: "Mod-Enter", run: () => (void runPlotReplCommand(), true) },
-        { key: "Shift-Enter", run: () => (void runPlotReplCommand(), true) },
+        { actionId: "run_cell", run: () => (void runPlotReplCommand(), true) },
+        { actionId: "run_cell_and_advance", run: () => (void runPlotReplCommand(), true) },
       ],
       pythonAssist: {
         isEnabled: () => dialog.open,

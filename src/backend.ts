@@ -235,6 +235,7 @@ export interface AppConfig {
   ai_api_key?: string;
   ai_system_prompt?: string;
   constants?: Record<string, number>;
+  keybindings?: Record<string, string>;
   resolved_startup_dir: string;
   global_config_path: string;
   workspace_config_path: string | null;

@@ -8,24 +8,24 @@
   <body>
     <div id="app">
       <div id="toolbar">
-        <button id="btn-run-all" type="button" class="primary" title="Reset session and run all cells (Shift+Cmd+Enter)">▶▶ Run All<kbd>⇧⌘↵</kbd></button>
+        <button id="btn-run-all" type="button" class="primary" data-kb-title-action="run_all_cells" data-kb-title-prefix="Reset session and run all cells" title="Reset session and run all cells (Shift+Cmd+Enter)">▶▶ Run All<kbd data-kb="run_all_cells">⇧⌘↵</kbd></button>
         <button id="btn-reset" type="button" title="Clear exported variables">↻ Reset</button>
         <div class="toolbar-spacer"></div>
-        <button id="btn-variables" type="button" title="Toggle exported variables panel (Cmd+J)" aria-expanded="false">
-          𝑥 Variables<span id="variables-count" class="var-count-badge" hidden>0</span><kbd>⌘J</kbd>
+        <button id="btn-variables" type="button" data-kb-title-action="toggle_variables" data-kb-title-prefix="Toggle exported variables panel" title="Toggle exported variables panel (Cmd+J)" aria-expanded="false">
+          𝑥 Variables<span id="variables-count" class="var-count-badge" hidden>0</span><kbd data-kb="toggle_variables">⌘J</kbd>
         </button>
-        <button id="btn-warnings" type="button" title="Toggle warnings panel (Shift+Cmd+J)" aria-expanded="false">
-          ⚠ Warnings<span id="warnings-count" class="var-count-badge var-count-warning" hidden>0</span><kbd>⇧⌘J</kbd>
+        <button id="btn-warnings" type="button" data-kb-title-action="toggle_warnings" data-kb-title-prefix="Toggle warnings panel" title="Toggle warnings panel (Shift+Cmd+J)" aria-expanded="false">
+          ⚠ Warnings<span id="warnings-count" class="var-count-badge var-count-warning" hidden>0</span><kbd data-kb="toggle_warnings">⇧⌘J</kbd>
         </button>
-        <button id="btn-insert-matrix" type="button" title="Insert Matrix (Shift+Cmd+M)">
-          ⊞ Matrix<kbd>⇧⌘M</kbd>
+        <button id="btn-insert-matrix" type="button" data-kb-title-action="open_matrix_builder" data-kb-title-prefix="Insert Matrix" title="Insert Matrix (Shift+Cmd+M)">
+          ⊞ Matrix<kbd data-kb="open_matrix_builder">⇧⌘M</kbd>
         </button>
         <button id="btn-interpreter" type="button" title="Select Python interpreter for executing cells">
           🐍 <span id="interpreter-label">Python</span>
         </button>
-        <button id="btn-python" type="button" title="Toggle generated Python preview (Cmd+P)">Code<kbd>⌘P</kbd></button>
-        <button id="btn-voice-ptt" type="button" class="voice-ptt-btn" title="Push-to-Talk: Hold button or Alt+Space to dictate (max 60s)" aria-pressed="false">🎙️ Hold to Speak<kbd>⌥Space</kbd></button>
-        <button id="btn-ai-chat" type="button" title="Toggle AI Chat sidebar (Shift+Cmd+K)" aria-expanded="false">✨ AI Chat<kbd>⇧⌘K</kbd></button>
+        <button id="btn-python" type="button" data-kb-title-action="toggle_python_preview" data-kb-title-prefix="Toggle generated Python preview" title="Toggle generated Python preview (Cmd+P)">Code<kbd data-kb="toggle_python_preview">⌘P</kbd></button>
+        <button id="btn-voice-ptt" type="button" class="voice-ptt-btn" data-kb-title-action="voice_ptt" data-kb-title-prefix="Push-to-Talk: Hold button or shortcut to dictate (max 60s)" title="Push-to-Talk: Hold button or Alt+Space to dictate (max 60s)" aria-pressed="false">🎙️ Hold to Speak<kbd data-kb="voice_ptt">⌥Space</kbd></button>
+        <button id="btn-ai-chat" type="button" data-kb-title-action="toggle_ai_chat" data-kb-title-prefix="Toggle AI Chat sidebar" title="Toggle AI Chat sidebar (Shift+Cmd+K)" aria-expanded="false">✨ AI Chat<kbd data-kb="toggle_ai_chat">⇧⌘K</kbd></button>
       </div>
       <div id="main">
         <aside id="sidebar">
@@ -113,8 +113,8 @@
               <div class="empty-workspace-title">PhysPy</div>
               <div class="empty-workspace-hint">No open tabs</div>
               <div class="empty-workspace-actions">
-                <button id="btn-empty-new-tab" type="button" class="primary">New File (⌘N)</button>
-                <button id="btn-empty-open-file" type="button">Open File… (⌘O)</button>
+                <button id="btn-empty-new-tab" type="button" class="primary" data-kb-text-action="new_file" data-kb-text-prefix="New File">New File (⌘N)</button>
+                <button id="btn-empty-open-file" type="button" data-kb-text-action="open_file" data-kb-text-prefix="Open File…">Open File… (⌘O)</button>
               </div>
             </div>
           </div>
@@ -129,7 +129,7 @@
                 </div>
                 <div class="settings-actions">
                   <button id="btn-cfg-reload" type="button">↻ Reload from Disk</button>
-                  <button id="btn-cfg-save" type="button" class="primary">💾 Save &amp; Apply<kbd>⌘S</kbd></button>
+                  <button id="btn-cfg-save" type="button" class="primary">💾 Save &amp; Apply<kbd data-kb="save_file">⌘S</kbd></button>
                 </div>
               </div>
 
@@ -148,6 +148,16 @@
                 <span id="cfg-file-badge" class="settings-badge">Active</span>
               </div>
 
+              <div class="settings-section-tabs" role="tablist" aria-label="Configuration sections">
+                <button id="tab-cfg-general" type="button" class="scope-btn active" role="tab" aria-selected="true" aria-controls="settings-pane-general">
+                  ⚙ General &amp; Constants
+                </button>
+                <button id="tab-cfg-keybindings" type="button" class="scope-btn" role="tab" aria-selected="false" aria-controls="settings-pane-keybindings" tabindex="-1">
+                  ⌨ Keyboard Shortcuts
+                </button>
+              </div>
+
+              <div id="settings-pane-general" role="tabpanel" aria-labelledby="tab-cfg-general">
               <div class="settings-grid">
                 <div class="settings-card">
                   <h3>1. Editor Font</h3>
@@ -430,6 +440,41 @@
                 </div>
                 <textarea id="cfg-raw-yaml" class="settings-yaml-textarea" spellcheck="false"></textarea>
               </div>
+              </div>
+
+              <div id="settings-pane-keybindings" role="tabpanel" aria-labelledby="tab-cfg-keybindings" hidden>
+                <div class="settings-card settings-card-wide">
+                  <div class="constants-card-header">
+                    <h3>Keyboard Shortcuts</h3>
+                    <div class="constants-card-actions">
+                      <input
+                        id="cfg-kb-filter"
+                        type="search"
+                        class="constants-filter-input"
+                        placeholder="Search actions or shortcuts…"
+                        aria-label="Search keyboard shortcuts"
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                      <select id="cfg-kb-category" class="settings-select kb-category-select" aria-label="Filter by category">
+                        <option value="all">All Categories</option>
+                        <option value="Execution">Execution</option>
+                        <option value="File & Tabs">File &amp; Tabs</option>
+                        <option value="Editor & Cells">Editor &amp; Cells</option>
+                        <option value="Panels & Tools">Panels &amp; Tools</option>
+                      </select>
+                      <button id="btn-cfg-reset-all-kb" type="button" title="Reset all keyboard shortcuts to default">
+                        ↺ Reset to Default
+                      </button>
+                    </div>
+                  </div>
+                  <p class="settings-hint">
+                    Click any shortcut to record a new key combination (press <kbd>Esc</kbd> to cancel). Changes apply immediately and are saved to <code>keybindings</code> in YAML when you click Save &amp; Apply.
+                  </p>
+                  <div id="cfg-kb-conflicts-banner" class="kb-conflicts-banner" role="status" aria-live="polite" hidden></div>
+                  <div id="cfg-kb-list" class="kb-table-wrap"></div>
+                </div>
+              </div>
             </div>
           </div>
           <div id="csv-view" hidden></div>
@@ -450,7 +495,7 @@
                 </button>
               </div>
               <div class="drawer-actions">
-                <button id="btn-close-variables" type="button" class="sidebar-icon-btn" aria-label="Close panel" title="Close panel (Cmd+J)">✕</button>
+                <button id="btn-close-variables" type="button" class="sidebar-icon-btn" aria-label="Close panel" data-kb-title-action="toggle_variables" data-kb-title-prefix="Close panel" title="Close panel (Cmd+J)">✕</button>
               </div>
             </div>
             <div id="drawer-pane-variables" class="drawer-pane active" tabindex="0" role="tabpanel">
