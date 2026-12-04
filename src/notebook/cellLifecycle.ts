@@ -676,7 +676,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
     const btnProofread = document.createElement("button");
     btnProofread.type = "button";
-    btnProofread.className = "cell-btn ai";
+    btnProofread.className = "cell-btn proofread";
     btnProofread.textContent = "✨ Pisownia i styl";
     btnProofread.title = "Sprawdź pisownię i styl (AI) — plan Pro";
     btnProofread.hidden = true;
@@ -898,7 +898,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
     // Proofread (Markdown AI style & grammar diff) drawer
     const proofreadWrap = document.createElement("div");
-    proofreadWrap.className = "cell-ai-wrap proofread-wrap";
+    proofreadWrap.className = "proofread-wrap";
     proofreadWrap.hidden = true;
 
     const proofreadStatusBar = document.createElement("div");

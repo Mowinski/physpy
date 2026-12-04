@@ -3254,24 +3254,28 @@ dialog.matrix-modal::backdrop {
   line-height: 1.4;
 }
 
-.cell-btn.ai {
+.cell-btn.ai,
+.cell-btn.proofread {
   background: #2b2740;
   border-color: #6b5cb5;
   color: #dcd6ff;
 }
 
-.cell-btn.ai:hover {
+.cell-btn.ai:hover,
+.cell-btn.proofread:hover {
   background: #373154;
   border-color: #9b8cff;
 }
 
 .cell-ai-wrap[hidden],
+.proofread-wrap[hidden],
 .cell-ai-status[hidden],
 .cell-ai-proposal[hidden] {
   display: none;
 }
 
-.cell-ai-wrap {
+.cell-ai-wrap,
+.proofread-wrap {
   display: flex;
   flex-direction: column;
   gap: 8px;
