@@ -1,5 +1,11 @@
 import * as backend from "../backend";
 import {
+  type AiChatSession,
+  formatSessionRelativeTime,
+  getSessionPreview,
+  groupAndSortSessions,
+} from "../aiChatSessions";
+import {
   type AiChatContextFile,
   type AttachedFileDescriptor,
   collectWorkspaceTextFiles,
@@ -66,20 +72,14 @@ export interface AiChatPanelController {
 }
 
 export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelController {
-
-  interface AiChatSession {
-    id: string;
-    title: string;
-    messages: backend.AiChatMessage[];
-    attachedFiles?: string[];
-    appliedEdits?: Record<string, string>;
-    createdAt: number;
-  }
-
   const AI_CHAT_STORAGE_KEY = "physpy_ai_chat_sessions_v1";
   let aiChatSessions: AiChatSession[] = [];
   let activeAiChatSessionId = "";
   let aiChatBusy = false;
+  let historyOpen = false;
+  let historySearchQuery = "";
+  let renamingSessionId: string | null = null;
+  let pendingDeleteSessionId: string | null = null;
   const aiChatFileLenCache = new Map<string, number>();
   let aiChatWorkspaceFilesCache: backend.DirEntryItem[] = [];
 
@@ -132,14 +132,19 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
 
   function createNewAiChatSession(render = true): AiChatSession {
     const nextNum = aiChatSessions.length + 1;
+    const now = Date.now();
     const session: AiChatSession = {
-      id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: `chat_${now}_${Math.random().toString(36).slice(2, 7)}`,
       title: `Session ${nextNum}`,
       messages: [],
-      createdAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+      pinned: false,
     };
     aiChatSessions.push(session);
     activeAiChatSessionId = session.id;
+    historyOpen = false;
+    renamingSessionId = null;
     saveAiChatSessions();
     if (render) {
       renderAiChatPane();
@@ -152,6 +157,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     const idx = aiChatSessions.findIndex((s) => s.id === sessionId);
     if (idx === -1) return;
     aiChatSessions.splice(idx, 1);
+    if (renamingSessionId === sessionId) renamingSessionId = null;
     if (aiChatSessions.length === 0) {
       createNewAiChatSession(false);
     } else if (activeAiChatSessionId === sessionId) {
@@ -160,6 +166,54 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     }
     saveAiChatSessions();
     renderAiChatPane();
+  }
+
+  function togglePinSession(sessionId: string): void {
+    const sess = aiChatSessions.find((s) => s.id === sessionId);
+    if (!sess) return;
+    sess.pinned = !sess.pinned;
+    saveAiChatSessions();
+    renderAiChatPane();
+  }
+
+  function renameSession(sessionId: string, newTitle: string): void {
+    const sess = aiChatSessions.find((s) => s.id === sessionId);
+    if (!sess) return;
+    const trimmed = newTitle.trim();
+    if (trimmed) {
+      sess.title = trimmed;
+      saveAiChatSessions();
+    }
+  }
+
+  function requestDeleteSession(sessionId: string): void {
+    if (aiChatBusy) return;
+    const sess = aiChatSessions.find((s) => s.id === sessionId);
+    if (!sess) return;
+    if (sess.messages.length === 0) {
+      deleteAiChatSession(sessionId);
+      return;
+    }
+    pendingDeleteSessionId = sessionId;
+    const dialog = $<HTMLDialogElement>("ai-delete-session-dialog");
+    const descEl = $("ai-delete-session-desc");
+    const msgCount = sess.messages.length;
+    descEl.textContent = `Delete "${sess.title}" (${msgCount} ${msgCount === 1 ? "message" : "messages"})? This action cannot be undone.`;
+    dialog.showModal();
+  }
+
+  function toggleHistoryPanel(force?: boolean): void {
+    historyOpen = force ?? !historyOpen;
+    if (!historyOpen) {
+      renamingSessionId = null;
+    }
+    renderAiChatPane();
+    if (historyOpen) {
+      const searchInput = $<HTMLInputElement>("ai-chat-session-search");
+      searchInput.value = historySearchQuery;
+      searchInput.focus();
+      searchInput.select();
+    }
   }
 
   function getAiChatFileDisplayPath(filePath: string): string {
@@ -505,8 +559,206 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     estEl.textContent = `~${approxTokens.toLocaleString()} tok`;
   }
 
+  function appendHighlightedText(container: HTMLElement, text: string, query: string): void {
+    const q = query.trim();
+    if (!q) {
+      container.textContent = text;
+      return;
+    }
+    const lowerText = text.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    let cursor = 0;
+    while (cursor < text.length) {
+      const idx = lowerText.indexOf(lowerQ, cursor);
+      if (idx === -1) {
+        container.append(document.createTextNode(text.slice(cursor)));
+        break;
+      }
+      if (idx > cursor) {
+        container.append(document.createTextNode(text.slice(cursor, idx)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "ai-chat-search-mark";
+      mark.textContent = text.slice(idx, idx + q.length);
+      container.append(mark);
+      cursor = idx + q.length;
+    }
+  }
+
+  function renderHistoryList(): void {
+    const listEl = $("ai-chat-history-list");
+    listEl.innerHTML = "";
+    const groups = groupAndSortSessions(aiChatSessions, historySearchQuery);
+
+    if (groups.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "ai-chat-history-empty";
+      empty.textContent = historySearchQuery.trim()
+        ? `No conversations matching "${historySearchQuery.trim()}".`
+        : "No conversations yet.";
+      listEl.append(empty);
+      return;
+    }
+
+    for (const group of groups) {
+      const groupWrap = document.createElement("div");
+      groupWrap.className = "ai-chat-history-group";
+
+      const groupLabel = document.createElement("div");
+      groupLabel.className = "ai-chat-history-group-label";
+      groupLabel.textContent = `${group.label} (${group.sessions.length})`;
+      groupWrap.append(groupLabel);
+
+      for (const sess of group.sessions) {
+        const isActive = sess.id === activeAiChatSessionId;
+        const item = document.createElement("div");
+        item.className = `ai-chat-history-item${isActive ? " active" : ""}${sess.pinned ? " pinned" : ""}`;
+        item.setAttribute("role", "listitem");
+
+        const mainBtn = document.createElement("div");
+        mainBtn.className = "ai-chat-history-item-main";
+        if (renamingSessionId !== sess.id) {
+          mainBtn.tabIndex = 0;
+          mainBtn.setAttribute("role", "button");
+          mainBtn.setAttribute("aria-label", `Open chat ${sess.title}`);
+          const activateSession = () => {
+            if (aiChatBusy || renamingSessionId === sess.id) return;
+            activeAiChatSessionId = sess.id;
+            historyOpen = false;
+            renamingSessionId = null;
+            saveAiChatSessions();
+            renderAiChatPane();
+            $<HTMLTextAreaElement>("ai-chat-input").focus();
+          };
+          mainBtn.addEventListener("click", activateSession);
+          mainBtn.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              activateSession();
+            }
+          });
+        }
+
+        const topRow = document.createElement("div");
+        topRow.className = "ai-chat-history-item-top";
+
+        if (renamingSessionId === sess.id) {
+          const renameInput = document.createElement("input");
+          renameInput.type = "text";
+          renameInput.className = "ai-chat-row-rename-input";
+          renameInput.value = sess.title;
+          renameInput.setAttribute("aria-label", `Rename ${sess.title}`);
+          let finished = false;
+          const finishRename = (commit: boolean) => {
+            if (finished) return;
+            finished = true;
+            if (commit) {
+              renameSession(sess.id, renameInput.value);
+            }
+            renamingSessionId = null;
+            renderAiChatPane();
+          };
+          renameInput.addEventListener("click", (e) => e.stopPropagation());
+          renameInput.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              finishRename(true);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              finishRename(false);
+            }
+          });
+          renameInput.addEventListener("blur", () => finishRename(true));
+          topRow.append(renameInput);
+          queueMicrotask(() => {
+            renameInput.focus();
+            renameInput.select();
+          });
+        } else {
+          const titleSpan = document.createElement("span");
+          titleSpan.className = "ai-chat-history-item-title";
+          appendHighlightedText(titleSpan, sess.title, historySearchQuery);
+          topRow.append(titleSpan);
+        }
+
+        const timeSpan = document.createElement("span");
+        timeSpan.className = "ai-chat-history-item-time";
+        const relTime = formatSessionRelativeTime(sess.updatedAt ?? sess.createdAt);
+        const msgCount = sess.messages.length;
+        timeSpan.textContent = msgCount > 0 ? `${relTime} · ${msgCount}` : relTime;
+        topRow.append(timeSpan);
+        mainBtn.append(topRow);
+
+        const preview = getSessionPreview(sess, historySearchQuery);
+        const previewEl = document.createElement("div");
+        previewEl.className = "ai-chat-history-item-preview";
+        if (historySearchQuery.trim() && preview.matchedInMessage) {
+          appendHighlightedText(previewEl, preview.text, historySearchQuery);
+        } else {
+          previewEl.textContent = preview.text;
+        }
+        mainBtn.append(previewEl);
+        item.append(mainBtn);
+
+        const actions = document.createElement("div");
+        actions.className = "ai-chat-history-item-actions";
+
+        const btnPin = document.createElement("button");
+        btnPin.type = "button";
+        btnPin.className = `sidebar-icon-btn ai-chat-row-btn${sess.pinned ? " pinned" : ""}`;
+        btnPin.textContent = "📌";
+        btnPin.title = sess.pinned ? "Unpin session" : "Pin session to top";
+        btnPin.setAttribute("aria-label", sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`);
+        btnPin.setAttribute("aria-pressed", String(Boolean(sess.pinned)));
+        btnPin.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (aiChatBusy) return;
+          togglePinSession(sess.id);
+        });
+        actions.append(btnPin);
+
+        const btnRename = document.createElement("button");
+        btnRename.type = "button";
+        btnRename.className = "sidebar-icon-btn ai-chat-row-btn";
+        btnRename.textContent = "✏️";
+        btnRename.title = "Rename session";
+        btnRename.setAttribute("aria-label", `Rename ${sess.title}`);
+        btnRename.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (aiChatBusy) return;
+          renamingSessionId = sess.id;
+          renderHistoryList();
+        });
+        actions.append(btnRename);
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "sidebar-icon-btn ai-chat-row-btn ai-chat-row-danger-btn";
+        btnDel.textContent = "🗑";
+        btnDel.title = "Delete session";
+        btnDel.setAttribute("aria-label", `Delete ${sess.title}`);
+        btnDel.addEventListener("click", (e) => {
+          e.stopPropagation();
+          requestDeleteSession(sess.id);
+        });
+        actions.append(btnDel);
+
+        item.append(actions);
+        groupWrap.append(item);
+      }
+
+      listEl.append(groupWrap);
+    }
+  }
+
   function renderAiChatPane(): void {
-    const sessionsBar = $("ai-chat-sessions-bar");
+    const historyToggleBtn = $<HTMLButtonElement>("btn-ai-history-toggle");
+    const activeTitleEl = $("ai-chat-active-title");
+    const sessionCountEl = $("ai-chat-session-count");
+    const btnPinActive = $<HTMLButtonElement>("btn-ai-pin-active");
+    const btnRenameActive = $<HTMLButtonElement>("btn-ai-rename-active");
+    const historyPanel = $("ai-chat-history-panel");
     const messagesEl = $("ai-chat-messages");
     const btnSend = $<HTMLButtonElement>("btn-ai-chat-send");
     const btnNew = $<HTMLButtonElement>("btn-ai-new-session");
@@ -516,36 +768,24 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     btnSend.disabled = aiChatBusy;
     btnNew.disabled = aiChatBusy;
     btnDelete.disabled = aiChatBusy;
+    btnPinActive.disabled = aiChatBusy;
+    btnRenameActive.disabled = aiChatBusy;
 
-    sessionsBar.innerHTML = "";
-    for (const sess of aiChatSessions) {
-      const pill = document.createElement("div");
-      pill.className = `ai-chat-session-pill${sess.id === active.id ? " active" : ""}`;
-      pill.title = sess.title;
-      pill.addEventListener("click", () => {
-        if (aiChatBusy) return;
-        activeAiChatSessionId = sess.id;
-        saveAiChatSessions();
-        renderAiChatPane();
-      });
+    activeTitleEl.textContent = active.title;
+    historyToggleBtn.title = `Active: ${active.title} — Click to browse all ${aiChatSessions.length} sessions`;
+    historyToggleBtn.setAttribute("aria-expanded", String(historyOpen));
+    historyToggleBtn.classList.toggle("active", historyOpen);
+    sessionCountEl.textContent = String(aiChatSessions.length);
 
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "ai-chat-session-name";
-      nameSpan.textContent = sess.title;
-      pill.append(nameSpan);
+    const isPinned = Boolean(active.pinned);
+    btnPinActive.setAttribute("aria-pressed", String(isPinned));
+    btnPinActive.classList.toggle("pinned", isPinned);
+    btnPinActive.title = isPinned ? "Unpin active session" : "Pin active session";
 
-      const closeSpan = document.createElement("span");
-      closeSpan.className = "ai-chat-session-close";
-      closeSpan.textContent = "✕";
-      closeSpan.title = "Close & delete this session";
-      closeSpan.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (aiChatBusy) return;
-        deleteAiChatSession(sess.id);
-      });
-      pill.append(closeSpan);
+    historyPanel.hidden = !historyOpen;
 
-      sessionsBar.append(pill);
+    if (historyOpen) {
+      renderHistoryList();
     }
 
     messagesEl.innerHTML = "";
@@ -769,6 +1009,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
     }
 
     const attachedDescriptors = getSessionAttachedDescriptors(session);
+    session.updatedAt = Date.now();
     session.messages.push({
       role: "user",
       content: text,
@@ -823,6 +1064,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
               workspaceDir: deps.getRootDir(),
             });
 
+      session.updatedAt = Date.now();
       session.messages.push({
         role: "assistant",
         content: res.reply,
@@ -872,8 +1114,94 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
 
     $("btn-ai-delete-session").addEventListener("click", () => {
       if (aiChatBusy) return;
-      deleteAiChatSession(activeAiChatSessionId);
+      requestDeleteSession(activeAiChatSessionId);
     });
+
+    const deleteDialog = $<HTMLDialogElement>("ai-delete-session-dialog");
+    deleteDialog.addEventListener("close", () => {
+      const choice = deleteDialog.returnValue;
+      deleteDialog.returnValue = "";
+      const targetId = pendingDeleteSessionId;
+      pendingDeleteSessionId = null;
+      if (choice === "delete" && targetId) {
+        deleteAiChatSession(targetId);
+      }
+    });
+
+    $("btn-ai-history-toggle").addEventListener("click", () => {
+      if (aiChatBusy) return;
+      toggleHistoryPanel();
+    });
+
+    $("btn-ai-history-close").addEventListener("click", () => {
+      toggleHistoryPanel(false);
+      $<HTMLButtonElement>("btn-ai-history-toggle").focus();
+    });
+
+    $("ai-chat-session-search").addEventListener("input", (e) => {
+      historySearchQuery = (e.target as HTMLInputElement).value;
+      renderHistoryList();
+    });
+
+    $("ai-chat-history-panel").addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !renamingSessionId) {
+        e.preventDefault();
+        toggleHistoryPanel(false);
+        $<HTMLButtonElement>("btn-ai-history-toggle").focus();
+      }
+    });
+
+    $("btn-ai-pin-active").addEventListener("click", () => {
+      if (aiChatBusy) return;
+      togglePinSession(activeAiChatSessionId);
+    });
+
+    const activeRenameInput = $<HTMLInputElement>("ai-chat-active-rename-input");
+    const historyToggleBtn = $<HTMLButtonElement>("btn-ai-history-toggle");
+    const historyPanelEl = $("ai-chat-history-panel");
+    document.addEventListener("pointerdown", (e) => {
+      if (!historyOpen) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (historyPanelEl.contains(target) || historyToggleBtn.contains(target)) return;
+      const deleteDialogEl = document.getElementById("ai-delete-session-dialog");
+      if (deleteDialogEl && deleteDialogEl.contains(target)) return;
+      toggleHistoryPanel(false);
+    });
+    let activeRenameFinished = false;
+    const finishActiveRename = (commit: boolean) => {
+      if (activeRenameFinished) return;
+      activeRenameFinished = true;
+      if (commit) {
+        renameSession(activeAiChatSessionId, activeRenameInput.value);
+      }
+      activeRenameInput.hidden = true;
+      historyToggleBtn.hidden = false;
+      renderAiChatPane();
+      historyToggleBtn.focus();
+    };
+
+    $("btn-ai-rename-active").addEventListener("click", () => {
+      if (aiChatBusy) return;
+      const active = getActiveAiChatSession();
+      activeRenameFinished = false;
+      activeRenameInput.value = active.title;
+      historyToggleBtn.hidden = true;
+      activeRenameInput.hidden = false;
+      activeRenameInput.focus();
+      activeRenameInput.select();
+    });
+
+    activeRenameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finishActiveRename(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finishActiveRename(false);
+      }
+    });
+    activeRenameInput.addEventListener("blur", () => finishActiveRename(true));
 
     $("btn-ai-chat-send").addEventListener("click", () => {
       void sendAiChatMessage();
