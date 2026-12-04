@@ -232,6 +232,11 @@ pub(crate) async fn build_latex(
             .filter(|s| matches!(*s, "pdflatex" | "xelatex" | "lualatex" | "latexmk"))
             .unwrap_or("pdflatex");
 
+        crate::logger::info(
+            "latex",
+            &format!("Building LaTeX ({chosen_engine}): {}", resolved.display()),
+        );
+
         let bin_path = resolve_latex_binary(chosen_engine);
         let current_path_env = std::env::var("PATH").unwrap_or_default();
         let augmented_path = format!(
@@ -248,10 +253,12 @@ pub(crate) async fn build_latex(
         )
         .output()
         .map_err(|e| {
-            format!(
+            let msg = format!(
                 "Failed to run '{chosen_engine}' ({}): {e}. Make sure MacTeX / TeX Live is installed.",
                 bin_path.display()
-            )
+            );
+            crate::logger::error("latex", &msg);
+            msg
         })?;
 
         let mut auto_cleaned_note = String::new();
@@ -259,6 +266,7 @@ pub(crate) async fn build_latex(
             let stdout_initial = String::from_utf8_lossy(&output.stdout);
             let stderr_initial = String::from_utf8_lossy(&output.stderr);
             if should_retry_latexmk_after_clean(&work_dir, &stdout_initial, &stderr_initial) {
+                crate::logger::warn("latex", "Detected stale latexmk aux files; cleaning and retrying");
                 let removed = clean_latex_aux_files(&work_dir, &resolved, custom_jobname.as_deref());
                 auto_cleaned_note = format!(
                     "[{chosen_engine}] Detected stale/corrupted auxiliary files (removed {} file(s)); retried clean build.\n",

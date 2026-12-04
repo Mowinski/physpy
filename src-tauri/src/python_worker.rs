@@ -184,6 +184,10 @@ pub(crate) struct WorkerProcess {
 impl WorkerProcess {
     fn spawn() -> Result<Self, String> {
         let python = python_exe();
+        crate::logger::info(
+            "python_worker",
+            &format!("Spawning Python worker (python={python})"),
+        );
         let mut child = Command::new(&python)
             .arg("-m")
             .arg("physpy")
@@ -195,7 +199,11 @@ impl WorkerProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("Cannot start Python ('{python}'): {e}. Set PHYSPY_PYTHON."))?;
+            .map_err(|e| {
+                let msg = format!("Cannot start Python ('{python}'): {e}. Set PHYSPY_PYTHON.");
+                crate::logger::error("python_worker", &msg);
+                msg
+            })?;
 
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
@@ -223,6 +231,7 @@ impl WorkerProcess {
                 .read_line(&mut resp_line)
                 .map_err(|e| e.to_string())?;
             if n == 0 {
+                crate::logger::error("python_worker", "Python worker exited unexpectedly");
                 return Err("Python worker exited unexpectedly".into());
             }
             let trimmed = resp_line.trim();
@@ -243,7 +252,7 @@ impl WorkerProcess {
                 }
             }
             // Non-RPC output (stray prints, C-library messages, background thread logs)
-            eprintln!("[Python worker log] {trimmed}");
+            crate::logger::debug("python_worker", &format!("Worker stdout: {trimmed}"));
         }
     }
 }
@@ -381,6 +390,13 @@ pub(crate) async fn run_cell(
     doc_source: Option<String>,
 ) -> Result<CellOutput, String> {
     blocking(move || {
+        crate::logger::debug(
+            "python_worker",
+            &format!(
+                "Executing cell #{cell_index} (path={})",
+                path.as_deref().unwrap_or("<unsaved>")
+            ),
+        );
         with_worker(|w| {
             let constants = get_active_constants();
             let resp = w.send(&serde_json::json!({
@@ -393,13 +409,25 @@ pub(crate) async fn run_cell(
                 "constants": constants,
             }))?;
             if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                return Err(resp
+                let err = resp
                     .get("error")
                     .and_then(|v| v.as_str())
                     .unwrap_or("worker error")
-                    .to_string());
+                    .to_string();
+                crate::logger::error(
+                    "python_worker",
+                    &format!("Cell #{cell_index} failed: {err}"),
+                );
+                return Err(err);
             }
-            serde_json::from_value(resp).map_err(|e| e.to_string())
+            let out: CellOutput = serde_json::from_value(resp).map_err(|e| e.to_string())?;
+            if out.code != 0 {
+                crate::logger::warn(
+                    "python_worker",
+                    &format!("Cell #{cell_index} exited with non-zero code {}", out.code),
+                );
+            }
+            Ok(out)
         })
     })
     .await
@@ -468,6 +496,7 @@ pub(crate) async fn set_constant_overrides(constants: HashMap<String, f64>) -> R
 #[tauri::command]
 pub(crate) async fn reset_session() -> Result<(), String> {
     blocking(move || {
+        crate::logger::info("python_worker", "Resetting Python worker session");
         with_worker(|w| {
             w.send(&serde_json::json!({ "cmd": "reset" }))?;
             Ok(())
