@@ -1,9 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Building2, Check, GraduationCap, Sparkles, User, Users } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useAuth } from "@/lib/auth";
 import { trackEvent } from "@/lib/analytics";
 
 function TierIcon({ id }: { id: "free" | "student" | "university" | "business" }) {
@@ -15,11 +16,26 @@ function TierIcon({ id }: { id: "free" | "student" | "university" | "business" }
 
 export default function PricingPage() {
   const { t } = useI18n();
+  const { user, openAuthModal } = useAuth();
+  const router = useRouter();
   const [billing, setBilling] = useState<"monthly" | "yearly">("yearly");
 
   useEffect(() => {
     trackEvent("pricing_view");
   }, []);
+
+  const handlePlanSelect = (planId: "free" | "student" | "university" | "business") => {
+    trackEvent("plan_select", { plan: planId, billing });
+    if (planId === "free") {
+      router.push("/#download");
+      return;
+    }
+    if (!user) {
+      openAuthModal("signup", { plan: planId, billing });
+      return;
+    }
+    router.push(`/account?plan=${planId}&billing=${billing}`);
+  };
 
   return (
     <div className="bg-grid-pattern py-16 sm:py-24">
@@ -146,7 +162,7 @@ export default function PricingPage() {
                 </div>
 
                 <div className="mt-7">
-                  {tier.ctaHref.startsWith("mailto:") ? (
+                  {tier.id === "university" ? (
                     <a
                       href={tier.ctaHref}
                       onClick={() =>
@@ -160,14 +176,9 @@ export default function PricingPage() {
                       {tier.cta}
                     </a>
                   ) : (
-                    <Link
-                      href={tier.ctaHref}
-                      onClick={() =>
-                        trackEvent("plan_select", {
-                          plan: tier.id,
-                          billing,
-                        })
-                      }
+                    <button
+                      type="button"
+                      onClick={() => handlePlanSelect(tier.id)}
                       className={`inline-flex w-full items-center justify-center rounded-xl px-4 py-2.5 text-center text-sm font-semibold transition ${
                         tier.highlighted
                           ? "bg-sky-400 text-slate-950 hover:bg-sky-300"
@@ -175,7 +186,7 @@ export default function PricingPage() {
                       }`}
                     >
                       {tier.cta}
-                    </Link>
+                    </button>
                   )}
                 </div>
               </div>
