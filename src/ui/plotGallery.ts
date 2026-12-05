@@ -32,6 +32,180 @@ export interface PlotGalleryController {
   clearPlotReplStates: () => void;
 }
 
+export interface BoxZoomTransform {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
+export interface BoxZoomAxesTarget {
+  axIdx: number;
+  xlim: [number, number];
+  ylim: [number, number];
+  snippet: string;
+}
+
+export function formatPyLimit(value: number, peerValue: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (value === 0) return "0";
+  const span = Math.abs(peerValue - value);
+  const maxAbs = Math.max(Math.abs(value), Math.abs(peerValue));
+  let sigFigs = 6;
+  if (span > 0 && maxAbs > 0) {
+    const needed = Math.ceil(Math.log10(maxAbs / span)) + 3;
+    sigFigs = Math.max(6, Math.min(12, needed));
+  }
+  const rounded = Number(value.toPrecision(sigFigs));
+  if (rounded === 0) return "0";
+  const abs = Math.abs(rounded);
+  if (abs < 1e-4 || abs >= 1e6) {
+    return rounded.toExponential(Math.max(2, sigFigs - 1)).replace(/\.?0+e/, "e");
+  }
+  return String(rounded);
+}
+
+export function buildSetLimitsSnippet(
+  axIdx: number,
+  xlim: [number, number],
+  ylim: [number, number],
+): string {
+  const target = axIdx === 0 ? "ax" : `axes[${axIdx}]`;
+  const x0 = formatPyLimit(xlim[0], xlim[1]);
+  const x1 = formatPyLimit(xlim[1], xlim[0]);
+  const y0 = formatPyLimit(ylim[0], ylim[1]);
+  const y1 = formatPyLimit(ylim[1], ylim[0]);
+  return `${target}.set_xlim(${x0}, ${x1}); ${target}.set_ylim(${y0}, ${y1})`;
+}
+
+export function computeBoxZoomAxesTarget(params: {
+  normLeft: number;
+  normRight: number;
+  normTop: number;
+  normBottom: number;
+  axes: backend.PlotAxesMeta[];
+}): BoxZoomAxesTarget | null {
+  const { normLeft, normRight, normTop, normBottom, axes } = params;
+  if (!axes.length) return null;
+  const rLeft = Math.min(normLeft, normRight);
+  const rRight = Math.max(normLeft, normRight);
+  const rTop = Math.min(normTop, normBottom);
+  const rBottom = Math.max(normTop, normBottom);
+
+  let bestIdx = -1;
+  let bestArea = 0;
+  let bestOv = { left: 0, right: 0, top: 0, bottom: 0 };
+
+  for (let i = 0; i < axes.length; i++) {
+    const ax = axes[i];
+    const ovLeft = Math.max(rLeft, ax.left);
+    const ovRight = Math.min(rRight, ax.right);
+    const ovTop = Math.max(rTop, ax.top);
+    const ovBottom = Math.min(rBottom, ax.bottom);
+    if (ovRight > ovLeft && ovBottom > ovTop) {
+      const area = (ovRight - ovLeft) * (ovBottom - ovTop);
+      if (area > bestArea) {
+        bestArea = area;
+        bestIdx = i;
+        bestOv = { left: ovLeft, right: ovRight, top: ovTop, bottom: ovBottom };
+      }
+    }
+  }
+
+  if (bestIdx < 0) return null;
+  const ax = axes[bestIdx];
+  const w = ax.right - ax.left;
+  const h = ax.bottom - ax.top;
+  if (w <= 0 || h <= 0) return null;
+
+  const mapX = (nx: number): number => {
+    const u = (nx - ax.left) / w;
+    if (ax.xscale === "log" && ax.xlim[0] > 0 && ax.xlim[1] > 0) {
+      const l0 = Math.log10(ax.xlim[0]);
+      const l1 = Math.log10(ax.xlim[1]);
+      return 10 ** (l0 + u * (l1 - l0));
+    }
+    return ax.xlim[0] + u * (ax.xlim[1] - ax.xlim[0]);
+  };
+
+  const mapY = (ny: number): number => {
+    const v = (ax.bottom - ny) / h;
+    if (ax.yscale === "log" && ax.ylim[0] > 0 && ax.ylim[1] > 0) {
+      const l0 = Math.log10(ax.ylim[0]);
+      const l1 = Math.log10(ax.ylim[1]);
+      return 10 ** (l0 + v * (l1 - l0));
+    }
+    return ax.ylim[0] + v * (ax.ylim[1] - ax.ylim[0]);
+  };
+
+  const x0 = mapX(bestOv.left);
+  const x1 = mapX(bestOv.right);
+  const y0 = mapY(bestOv.bottom);
+  const y1 = mapY(bestOv.top);
+
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(y1) ||
+    x0 === x1 ||
+    y0 === y1
+  ) {
+    return null;
+  }
+
+  const xlim: [number, number] = [x0, x1];
+  const ylim: [number, number] = [y0, y1];
+  return {
+    axIdx: bestIdx,
+    xlim,
+    ylim,
+    snippet: buildSetLimitsSnippet(bestIdx, xlim, ylim),
+  };
+}
+
+export function computeBoxZoomTransform(params: {
+  currentScale: number;
+  currentTx: number;
+  currentTy: number;
+  stageWidth: number;
+  stageHeight: number;
+  selLeft: number;
+  selTop: number;
+  selWidth: number;
+  selHeight: number;
+  minScale?: number;
+  maxScale?: number;
+  fillRatio?: number;
+}): BoxZoomTransform | null {
+  const {
+    currentScale,
+    currentTx,
+    currentTy,
+    stageWidth,
+    stageHeight,
+    selLeft,
+    selTop,
+    selWidth,
+    selHeight,
+    minScale = 0.5,
+    maxScale = 32,
+    fillRatio = 0.92,
+  } = params;
+  if (selWidth < 8 || selHeight < 8 || stageWidth <= 0 || stageHeight <= 0 || currentScale <= 0) {
+    return null;
+  }
+  const factor = Math.min((stageWidth * fillRatio) / selWidth, (stageHeight * fillRatio) / selHeight);
+  const nextScale = Math.max(minScale, Math.min(maxScale, currentScale * factor));
+  const actualRatio = nextScale / currentScale;
+  const selCx = selLeft + selWidth / 2 - stageWidth / 2;
+  const selCy = selTop + selHeight / 2 - stageHeight / 2;
+  return {
+    scale: nextScale,
+    tx: (currentTx - selCx) * actualRatio,
+    ty: (currentTy - selCy) * actualRatio,
+  };
+}
+
 export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryController {
   let nextPinnedId = 1;
   const pinnedPlots: PinnedPlotItem[] = [];
@@ -310,11 +484,19 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     isError: boolean;
   }
 
+  interface AxesZoomStep {
+    axIdx: number;
+    xlim: [number, number];
+    ylim: [number, number];
+  }
+
   interface PlotReplClientState {
     b64: string;
     meta: backend.PlotMeta;
     history: string[];
     logs: PlotReplLogEntry[];
+    axesZoomStack: AxesZoomStep[];
+    initialAxesLimits: Map<number, { xlim: [number, number]; ylim: [number, number] }>;
   }
 
   const plotReplStates = new Map<string, PlotReplClientState>();
@@ -333,10 +515,34 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     scale: number;
     tx: number;
     ty: number;
+    visualZoomStack: BoxZoomTransform[];
     lastCoordText: string;
   }
 
   let lbState: LightboxState | null = null;
+  let boxZoomMode = true;
+
+  function defaultLightboxHint(meta?: backend.PlotMeta): string {
+    const canAxesZoom = Boolean(lbState?.isEditable && meta?.plot_id && meta?.axes?.length);
+    const dragHint = boxZoomMode
+      ? canAxesZoom
+        ? "Drag box to zoom axes (set_xlim/ylim)"
+        : "Drag box to zoom"
+      : "Drag to pan · Alt+Drag box zoom";
+    return meta && meta.axes.length > 0
+      ? `Hover over axes for (x, y) · ${dragHint} · Wheel to zoom · Shift+Drag to measure Δ`
+      : `${dragHint} · Wheel to zoom`;
+  }
+
+  function syncZoomBackButton(): void {
+    const btnBack = document.getElementById("btn-lb-zoom-back") as HTMLButtonElement | null;
+    if (!btnBack) return;
+    const plotId = lbState?.meta?.plot_id;
+    const st = plotId ? plotReplStates.get(plotId) : undefined;
+    const hasAxesUndo = Boolean(lbState?.isEditable && st && st.axesZoomStack.length > 0);
+    const hasVisualUndo = Boolean(lbState && lbState.visualZoomStack.length > 0);
+    btnBack.disabled = plotReplBusy || (!hasAxesUndo && !hasVisualUndo);
+  }
 
   function renderPlotLightboxImage(): void {
     if (!lbState) return;
@@ -346,10 +552,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     const btnPdf = $<HTMLButtonElement>("btn-lb-save-pdf");
     const meta = lbState.meta;
 
-    coordsEl.textContent =
-      meta && meta.axes.length > 0
-        ? "Hover over axes for (x, y) · Wheel to zoom · Drag to pan · Shift+Drag to measure Δ"
-        : "Wheel to zoom · Drag to pan";
+    coordsEl.textContent = defaultLightboxHint(meta);
     img.src = meta?.svg
       ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(meta.svg)}`
       : `data:image/png;base64,${lbState.b64}`;
@@ -493,6 +696,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     const btnRun = $<HTMLButtonElement>("btn-plot-repl-run");
 
     syncPlotQuickControls();
+    syncZoomBackButton();
 
     const plotId = lbState?.meta?.plot_id;
     const isEditable = Boolean(lbState?.isEditable && plotId);
@@ -513,6 +717,8 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
         meta: lbState.meta,
         history: [],
         logs: [],
+        axesZoomStack: [],
+        initialAxesLimits: new Map(),
       };
       plotReplStates.set(plotId, st);
     }
@@ -597,7 +803,14 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       const res = await backend.evalPlotCode(plotId, source, docSource);
       let st = plotReplStates.get(plotId);
       if (!st) {
-        st = { b64: lbState.b64, meta: lbState.meta, history: [], logs: [] };
+        st = {
+          b64: lbState.b64,
+          meta: lbState.meta,
+          history: [],
+          logs: [],
+          axesZoomStack: [],
+          initialAxesLimits: new Map(),
+        };
         plotReplStates.set(plotId, st);
       }
 
@@ -670,6 +883,8 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
           meta: res.plot_meta,
           history: [],
           logs: [],
+          axesZoomStack: [],
+          initialAxesLimits: new Map(),
         });
         renderPlotLightboxImage();
         deps.setStatus("Reset figure copy to initial plot state");
@@ -716,6 +931,8 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
           meta,
           history: [],
           logs: [],
+          axesZoomStack: [],
+          initialAxesLimits: new Map(),
         });
       }
     }
@@ -735,6 +952,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       scale: 1,
       tx: 0,
       ty: 0,
+      visualZoomStack: [],
       lastCoordText: "",
     };
 
@@ -744,6 +962,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     $("plot-lb-crosshair-x").hidden = true;
     $("plot-lb-crosshair-y").hidden = true;
     $("plot-lb-measure-box").hidden = true;
+    $("plot-lb-zoom-box").hidden = true;
 
     renderPlotReplPanel();
 
@@ -768,14 +987,96 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     const chX = $("plot-lb-crosshair-x");
     const chY = $("plot-lb-crosshair-y");
     const measureBox = $("plot-lb-measure-box");
+    const zoomBox = $("plot-lb-zoom-box");
+    const btnBoxZoom = $<HTMLButtonElement>("btn-lb-box-zoom");
+    const btnZoomBack = $<HTMLButtonElement>("btn-lb-zoom-back");
 
     const applyTransform = () => {
       if (!lbState) return;
       canvas.style.transform = `translate(${lbState.tx}px, ${lbState.ty}px) scale(${lbState.scale})`;
     };
 
+    const resetVisualTransform = () => {
+      if (!lbState) return;
+      lbState.scale = 1;
+      lbState.tx = 0;
+      lbState.ty = 0;
+      lbState.visualZoomStack = [];
+      measureBox.hidden = true;
+      zoomBox.hidden = true;
+      applyTransform();
+      syncZoomBackButton();
+    };
+
+    const resetLightboxZoom = () => {
+      if (!lbState) return;
+      resetVisualTransform();
+      const plotId = lbState.meta?.plot_id;
+      const st = plotId ? plotReplStates.get(plotId) : undefined;
+      if (lbState.isEditable && plotId && st && st.initialAxesLimits.size > 0 && !plotReplBusy) {
+        const snippets: string[] = [];
+        for (const [axIdx, lims] of st.initialAxesLimits.entries()) {
+          snippets.push(buildSetLimitsSnippet(axIdx, lims.xlim, lims.ylim));
+        }
+        st.axesZoomStack = [];
+        st.initialAxesLimits.clear();
+        syncZoomBackButton();
+        void runPlotReplSnippet(snippets.join("; "));
+      } else {
+        coordsEl.textContent = defaultLightboxHint(lbState.meta);
+      }
+    };
+
+    const stepBackZoom = () => {
+      if (!lbState || plotReplBusy) return;
+      if (lbState.visualZoomStack.length > 0) {
+        const prev = lbState.visualZoomStack.pop()!;
+        lbState.scale = prev.scale;
+        lbState.tx = prev.tx;
+        lbState.ty = prev.ty;
+        applyTransform();
+        syncZoomBackButton();
+        return;
+      }
+      const plotId = lbState.meta?.plot_id;
+      const st = plotId ? plotReplStates.get(plotId) : undefined;
+      if (lbState.isEditable && plotId && st && st.axesZoomStack.length > 0) {
+        const prev = st.axesZoomStack.pop()!;
+        if (st.axesZoomStack.length === 0) {
+          st.initialAxesLimits.clear();
+        }
+        syncZoomBackButton();
+        void runPlotReplSnippet(buildSetLimitsSnippet(prev.axIdx, prev.xlim, prev.ylim));
+      }
+    };
+
+    btnZoomBack.addEventListener("click", () => {
+      stepBackZoom();
+    });
+
+    const syncBoxZoomModeUI = () => {
+      btnBoxZoom.classList.toggle("is-active", boxZoomMode);
+      btnBoxZoom.setAttribute("aria-pressed", String(boxZoomMode));
+      btnBoxZoom.textContent = boxZoomMode ? "⬚ Box Zoom" : "✋ Pan";
+      btnBoxZoom.title = boxZoomMode
+        ? "Box Zoom active: drag a rectangle to zoom in (click to switch to Pan; Space+Drag or middle-drag also pans)"
+        : "Pan mode active: drag to pan (click to switch to Box Zoom; Alt+Drag also box-zooms)";
+      stage.classList.toggle("is-box-zoom", boxZoomMode);
+      if (lbState) {
+        coordsEl.textContent = defaultLightboxHint(lbState.meta);
+      }
+    };
+    syncBoxZoomModeUI();
+
+    btnBoxZoom.addEventListener("click", () => {
+      boxZoomMode = !boxZoomMode;
+      syncBoxZoomModeUI();
+    });
+
     let dragging = false;
     let measuring = false;
+    let boxZooming = false;
+    let spaceHeld = false;
     let dragStartX = 0;
     let dragStartY = 0;
     let origTx = 0;
@@ -784,6 +1085,40 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     let measureStartNormY = 0;
     let measureStartPxX = 0;
     let measureStartPxY = 0;
+    let zoomStartStageX = 0;
+    let zoomStartStageY = 0;
+    let zoomCurStageX = 0;
+    let zoomCurStageY = 0;
+    let zoomStartNormX = 0;
+    let zoomStartNormY = 0;
+    let zoomCurNormX = 0;
+    let zoomCurNormY = 0;
+
+    dialog.addEventListener("cancel", (e) => {
+      if (boxZooming) {
+        e.preventDefault();
+        boxZooming = false;
+        zoomBox.hidden = true;
+        if (lbState) coordsEl.textContent = defaultLightboxHint(lbState.meta);
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (!dialog.open) return;
+      if (e.code === "Space" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !(e.target as HTMLElement | null)?.closest(".cm-editor")) {
+        spaceHeld = true;
+      }
+      if (e.key === "Escape" && boxZooming) {
+        e.preventDefault();
+        boxZooming = false;
+        zoomBox.hidden = true;
+        if (lbState) coordsEl.textContent = defaultLightboxHint(lbState.meta);
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space") spaceHeld = false;
+    });
 
     stage.addEventListener(
       "wheel",
@@ -791,7 +1126,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
         if (!lbState) return;
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-        const nextScale = Math.max(0.5, Math.min(16, lbState.scale * factor));
+        const nextScale = Math.max(0.5, Math.min(32, lbState.scale * factor));
         const rect = stage.getBoundingClientRect();
         const cx = e.clientX - (rect.left + rect.width / 2);
         const cy = e.clientY - (rect.top + rect.height / 2);
@@ -804,8 +1139,24 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       { passive: false },
     );
 
+    stage.addEventListener("dblclick", () => {
+      resetLightboxZoom();
+    });
+
     stage.addEventListener("mousedown", (e) => {
-      if (!lbState || e.button !== 0) return;
+      if (!lbState) return;
+      if (e.button === 1 || (e.button === 0 && spaceHeld)) {
+        e.preventDefault();
+        dragging = true;
+        stage.classList.add("is-panning");
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
+        origTx = lbState.tx;
+        origTy = lbState.ty;
+        return;
+      }
+      if (e.button !== 0) return;
+
       const imgRect = img.getBoundingClientRect();
       if (e.shiftKey && imgRect.width > 0 && imgRect.height > 0) {
         measuring = true;
@@ -818,8 +1169,27 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
         measureBox.style.top = `${measureStartPxY}px`;
         measureBox.style.width = "0px";
         measureBox.style.height = "0px";
+      } else if (boxZoomMode || e.altKey) {
+        const stageRect = stage.getBoundingClientRect();
+        boxZooming = true;
+        zoomStartStageX = Math.max(0, Math.min(stageRect.width, e.clientX - stageRect.left));
+        zoomStartStageY = Math.max(0, Math.min(stageRect.height, e.clientY - stageRect.top));
+        zoomCurStageX = zoomStartStageX;
+        zoomCurStageY = zoomStartStageY;
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          zoomStartNormX = (e.clientX - imgRect.left) / imgRect.width;
+          zoomStartNormY = (e.clientY - imgRect.top) / imgRect.height;
+          zoomCurNormX = zoomStartNormX;
+          zoomCurNormY = zoomStartNormY;
+        }
+        zoomBox.hidden = false;
+        zoomBox.style.left = `${zoomStartStageX}px`;
+        zoomBox.style.top = `${zoomStartStageY}px`;
+        zoomBox.style.width = "0px";
+        zoomBox.style.height = "0px";
       } else {
         dragging = true;
+        stage.classList.add("is-panning");
         dragStartX = e.clientX;
         dragStartY = e.clientY;
         origTx = lbState.tx;
@@ -833,6 +1203,43 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
         lbState.tx = origTx + (e.clientX - dragStartX);
         lbState.ty = origTy + (e.clientY - dragStartY);
         applyTransform();
+        return;
+      }
+
+      if (boxZooming) {
+        const stageRect = stage.getBoundingClientRect();
+        zoomCurStageX = Math.max(0, Math.min(stageRect.width, e.clientX - stageRect.left));
+        zoomCurStageY = Math.max(0, Math.min(stageRect.height, e.clientY - stageRect.top));
+        const left = Math.min(zoomStartStageX, zoomCurStageX);
+        const top = Math.min(zoomStartStageY, zoomCurStageY);
+        const width = Math.abs(zoomCurStageX - zoomStartStageX);
+        const height = Math.abs(zoomCurStageY - zoomStartStageY);
+        zoomBox.style.left = `${left}px`;
+        zoomBox.style.top = `${top}px`;
+        zoomBox.style.width = `${width}px`;
+        zoomBox.style.height = `${height}px`;
+
+        const imgRect = img.getBoundingClientRect();
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          zoomCurNormX = (e.clientX - imgRect.left) / imgRect.width;
+          zoomCurNormY = (e.clientY - imgRect.top) / imgRect.height;
+          if (lbState.meta && lbState.meta.axes.length > 0) {
+            const axesTarget = computeBoxZoomAxesTarget({
+              normLeft: zoomStartNormX,
+              normRight: zoomCurNormX,
+              normTop: zoomStartNormY,
+              normBottom: zoomCurNormY,
+              axes: lbState.meta.axes,
+            });
+            if (axesTarget) {
+              const xMin = Math.min(axesTarget.xlim[0], axesTarget.xlim[1]);
+              const xMax = Math.max(axesTarget.xlim[0], axesTarget.xlim[1]);
+              const yMin = Math.min(axesTarget.ylim[0], axesTarget.ylim[1]);
+              const yMax = Math.max(axesTarget.ylim[0], axesTarget.ylim[1]);
+              coordsEl.textContent = `Zoom box: x ∈ [${formatCoordVal(xMin)}, ${formatCoordVal(xMax)}], y ∈ [${formatCoordVal(yMin)}, ${formatCoordVal(yMax)}]`;
+            }
+          }
+        }
         return;
       }
 
@@ -887,17 +1294,99 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     });
 
     window.addEventListener("mouseup", () => {
-      dragging = false;
+      if (boxZooming && lbState) {
+        boxZooming = false;
+        zoomBox.hidden = true;
+        const stageRect = stage.getBoundingClientRect();
+        const selLeft = Math.min(zoomStartStageX, zoomCurStageX);
+        const selTop = Math.min(zoomStartStageY, zoomCurStageY);
+        const selWidth = Math.abs(zoomCurStageX - zoomStartStageX);
+        const selHeight = Math.abs(zoomCurStageY - zoomStartStageY);
+
+        if (selWidth >= 8 && selHeight >= 8) {
+          const plotId = lbState.meta?.plot_id;
+          const axesTarget =
+            lbState.isEditable &&
+            plotId &&
+            backend.inTauri &&
+            !plotReplBusy &&
+            lbState.meta?.axes?.length
+              ? computeBoxZoomAxesTarget({
+                  normLeft: zoomStartNormX,
+                  normRight: zoomCurNormX,
+                  normTop: zoomStartNormY,
+                  normBottom: zoomCurNormY,
+                  axes: lbState.meta.axes,
+                })
+              : null;
+
+          if (axesTarget && plotId && lbState.meta) {
+            let st = plotReplStates.get(plotId);
+            if (!st) {
+              st = {
+                b64: lbState.b64,
+                meta: lbState.meta,
+                history: [],
+                logs: [],
+                axesZoomStack: [],
+                initialAxesLimits: new Map(),
+              };
+              plotReplStates.set(plotId, st);
+            }
+            const prevAx = lbState.meta.axes[axesTarget.axIdx];
+            if (prevAx) {
+              if (!st.initialAxesLimits.has(axesTarget.axIdx)) {
+                st.initialAxesLimits.set(axesTarget.axIdx, {
+                  xlim: [prevAx.xlim[0], prevAx.xlim[1]],
+                  ylim: [prevAx.ylim[0], prevAx.ylim[1]],
+                });
+              }
+              st.axesZoomStack.push({
+                axIdx: axesTarget.axIdx,
+                xlim: [prevAx.xlim[0], prevAx.xlim[1]],
+                ylim: [prevAx.ylim[0], prevAx.ylim[1]],
+              });
+            }
+            // Reset any visual CSS zoom/pan since Matplotlib re-renders crisp zoomed axes
+            resetVisualTransform();
+            void runPlotReplSnippet(axesTarget.snippet);
+          } else {
+            // Fallback: instant visual SVG/canvas Box Zoom for locked/cached/non-axes plots
+            const next = computeBoxZoomTransform({
+              currentScale: lbState.scale,
+              currentTx: lbState.tx,
+              currentTy: lbState.ty,
+              stageWidth: stageRect.width,
+              stageHeight: stageRect.height,
+              selLeft,
+              selTop,
+              selWidth,
+              selHeight,
+            });
+            if (next) {
+              lbState.visualZoomStack.push({
+                scale: lbState.scale,
+                tx: lbState.tx,
+                ty: lbState.ty,
+              });
+              lbState.scale = next.scale;
+              lbState.tx = next.tx;
+              lbState.ty = next.ty;
+              applyTransform();
+              syncZoomBackButton();
+            }
+          }
+        }
+      }
+      if (dragging) {
+        dragging = false;
+        stage.classList.remove("is-panning");
+      }
       measuring = false;
     });
 
     $("btn-lb-reset-zoom").addEventListener("click", () => {
-      if (!lbState) return;
-      lbState.scale = 1;
-      lbState.tx = 0;
-      lbState.ty = 0;
-      measureBox.hidden = true;
-      applyTransform();
+      resetLightboxZoom();
     });
 
     $("btn-lb-copy-coords").addEventListener("click", async () => {

@@ -4107,6 +4107,12 @@ dialog.matrix-modal::backdrop {
   gap: 6px;
 }
 
+.plot-lb-mode-btn.is-active {
+  background: rgba(97, 175, 239, 0.2);
+  border-color: #61afef;
+  color: #ffffff;
+}
+
 .plot-lightbox-body {
   flex: 1;
   min-height: 0;
@@ -4123,8 +4129,16 @@ dialog.matrix-modal::backdrop {
   align-items: center;
   justify-content: center;
   background: #14161a;
-  cursor: crosshair;
+  cursor: grab;
   user-select: none;
+}
+
+.plot-lightbox-stage.is-panning {
+  cursor: grabbing;
+}
+
+.plot-lightbox-stage.is-box-zoom {
+  cursor: crosshair;
 }
 
 .plot-lightbox-canvas {
@@ -4525,6 +4539,15 @@ dialog.matrix-modal::backdrop {
   border: 1.5px dashed #e5c07b;
   background: rgba(229, 192, 123, 0.14);
   pointer-events: none;
+}
+
+.plot-lb-zoom-box {
+  position: absolute;
+  border: 1.5px solid #61afef;
+  background: rgba(97, 175, 239, 0.16);
+  box-shadow: 0 0 0 1px rgba(20, 22, 26, 0.55);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .cell-plot {

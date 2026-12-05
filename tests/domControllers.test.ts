@@ -12,6 +12,7 @@ vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
 import { CsvEditorController } from "../src/csvEditor";
 import { LatexEditorController } from "../src/latexEditor";
 import { createFileExplorerController } from "../src/ui/fileExplorer";
+import { computeBoxZoomAxesTarget, computeBoxZoomTransform } from "../src/ui/plotGallery";
 import { createTabsManagerController } from "../src/ui/tabsManager";
 import type { TabDoc } from "../src/types";
 import { generateStaticNotebookHtml } from "../src/htmlExport";
@@ -586,6 +587,145 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(0);
 
       sidebarEl.remove();
+    });
+  });
+
+  describe("Plot lightbox Box Zoom math", () => {
+    it("computes exact centered scale/translation for initial and nested box zooms and ignores tiny clicks", () => {
+      // Ignore tiny accidental clicks (< 8px)
+      expect(
+        computeBoxZoomTransform({
+          currentScale: 1,
+          currentTx: 0,
+          currentTy: 0,
+          stageWidth: 1000,
+          stageHeight: 800,
+          selLeft: 400,
+          selTop: 300,
+          selWidth: 5,
+          selHeight: 5,
+        }),
+      ).toBeNull();
+
+      // Zoom into a 200x150 box centered at (+100, -50) from stage center
+      const first = computeBoxZoomTransform({
+        currentScale: 1,
+        currentTx: 0,
+        currentTy: 0,
+        stageWidth: 1000,
+        stageHeight: 800,
+        selLeft: 500,
+        selTop: 275,
+        selWidth: 200,
+        selHeight: 150,
+      })!;
+      expect(first).not.toBeNull();
+      expect(first.scale).toBeCloseTo(4.6, 5);
+      // Verify selected point (px=+100, py=-50) maps to stage center (0, 0)
+      expect(first.tx + 100 * first.scale).toBeCloseTo(0, 5);
+      expect(first.ty + -50 * first.scale).toBeCloseTo(0, 5);
+
+      // Nested second box zoom from the already-zoomed state
+      const second = computeBoxZoomTransform({
+        currentScale: first.scale,
+        currentTx: first.tx,
+        currentTy: first.ty,
+        stageWidth: 1000,
+        stageHeight: 800,
+        selLeft: 435,
+        selTop: 328,
+        selWidth: 230,
+        selHeight: 184,
+      })!;
+      expect(second.scale).toBeCloseTo(18.4, 5);
+      const selCx = 435 + 115 - 500;
+      const selCy = 328 + 92 - 400;
+      const canvasPx = (selCx - first.tx) / first.scale;
+      const canvasPy = (selCy - first.ty) / first.scale;
+      expect(second.tx + canvasPx * second.scale).toBeCloseTo(0, 4);
+      expect(second.ty + canvasPy * second.scale).toBeCloseTo(0, 4);
+    });
+
+    it("maps dragged rectangles to set_xlim/set_ylim snippets for linear, log, inverted, and multi-subplot axes", () => {
+      const linearAx = {
+        left: 0.1,
+        right: 0.9,
+        top: 0.1,
+        bottom: 0.9,
+        xlim: [0, 10] as [number, number],
+        ylim: [-20, 20] as [number, number],
+        xscale: "linear",
+        yscale: "linear",
+        xlabel: "t",
+        ylabel: "y",
+      };
+
+      // Drag from (0.3, 0.3) to (0.7, 0.7) inside linear axes -> x in [2.5, 7.5], y in [-10, 10]
+      const linRes = computeBoxZoomAxesTarget({
+        normLeft: 0.3,
+        normRight: 0.7,
+        normTop: 0.3,
+        normBottom: 0.7,
+        axes: [linearAx],
+      })!;
+      expect(linRes).not.toBeNull();
+      expect(linRes.axIdx).toBe(0);
+      expect(linRes.xlim[0]).toBeCloseTo(2.5, 6);
+      expect(linRes.xlim[1]).toBeCloseTo(7.5, 6);
+      expect(linRes.ylim[0]).toBeCloseTo(-10, 6);
+      expect(linRes.ylim[1]).toBeCloseTo(10, 6);
+      expect(linRes.snippet).toBe("ax.set_xlim(2.5, 7.5); ax.set_ylim(-10, 10)");
+
+      // Drag extending outside left/top spine clamps cleanly to axes bounds
+      const clampedRes = computeBoxZoomAxesTarget({
+        normLeft: 0.0,
+        normRight: 0.5,
+        normTop: 0.0,
+        normBottom: 0.5,
+        axes: [linearAx],
+      })!;
+      expect(clampedRes.xlim[0]).toBeCloseTo(0, 6);
+      expect(clampedRes.xlim[1]).toBeCloseTo(5, 6);
+      expect(clampedRes.ylim[0]).toBeCloseTo(0, 6);
+      expect(clampedRes.ylim[1]).toBeCloseTo(20, 6);
+
+      // Log-log subplot at index 1 + inverted y-axis
+      const logInvertedAx = {
+        left: 0.55,
+        right: 0.95,
+        top: 0.1,
+        bottom: 0.9,
+        xlim: [1, 10000] as [number, number],
+        ylim: [100, 1] as [number, number],
+        xscale: "log",
+        yscale: "log",
+        xlabel: "f",
+        ylabel: "A",
+      };
+      const multiRes = computeBoxZoomAxesTarget({
+        normLeft: 0.65,
+        normRight: 0.85,
+        normTop: 0.3,
+        normBottom: 0.7,
+        axes: [{ ...linearAx, right: 0.45 }, logInvertedAx],
+      })!;
+      expect(multiRes.axIdx).toBe(1);
+      expect(multiRes.xlim[0]).toBeCloseTo(10, 5);
+      expect(multiRes.xlim[1]).toBeCloseTo(1000, 5);
+      // Preserves inverted orientation (y0 > y1)
+      expect(multiRes.ylim[0]).toBeGreaterThan(multiRes.ylim[1]);
+      expect(multiRes.snippet).toMatch(/^axes\[1\]\.set_xlim\(10, 1000\); axes\[1\]\.set_ylim\(/);
+
+      // Completely outside axes returns null (triggers visual fallback)
+      expect(
+        computeBoxZoomAxesTarget({
+          normLeft: 0.0,
+          normRight: 0.05,
+          normTop: 0.0,
+          normBottom: 0.05,
+          axes: [linearAx],
+        }),
+      ).toBeNull();
     });
   });
 });

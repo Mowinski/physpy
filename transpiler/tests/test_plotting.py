@@ -133,3 +133,13 @@ def test_plot_plt_stores_editable_figure_and_axes_meta():
     assert repl["ok"] is True
     assert repl["code"] == 0, repl["stderr"]
     assert repl["plot_meta"]["axes"][0]["title"] == "Edited via REPL"
+
+    # Box-zoom set_xlim/set_ylim commands deduplicate cleanly in history
+    z1 = session.eval_plot_code(plot_id, "ax.set_xlim(0.2, 1.8); ax.set_ylim(0.1, 3.5)")
+    assert z1["ok"] is True and z1["code"] == 0
+    z2 = session.eval_plot_code(plot_id, "ax.set_xlim(0.5, 1.5); ax.set_ylim(0.25, 2.25)")
+    assert z2["ok"] is True and z2["code"] == 0
+    assert z2["history"].count("ax.set_xlim(0.5, 1.5); ax.set_ylim(0.25, 2.25)") == 1
+    assert not any("0.2, 1.8" in h for h in z2["history"])
+    assert z2["plot_meta"]["axes"][0]["xlim"] == [0.5, 1.5]
+    assert z2["plot_meta"]["axes"][0]["ylim"] == [0.25, 2.25]

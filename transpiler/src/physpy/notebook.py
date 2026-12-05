@@ -164,19 +164,21 @@ _IDEMPOTENT_PLOT_PREFIXES: tuple[tuple[str, ...], ...] = (
 
 
 _SERIES_LABEL_RE = re.compile(r"^(ax\.(?:lines|collections)\[\d+\]\.set_label\()")
+_AXES_LIM_RE = re.compile(r"^(axes\[\d+\]\.set_xlim\()")
 
 
 def _record_plot_history(history: list[str], snippet: str) -> None:
     if "\n" not in snippet:
-        m = _SERIES_LABEL_RE.match(snippet)
-        if m:
-            prefix = m.group(1)
-            for idx, existing in enumerate(history):
-                if "\n" not in existing and existing.startswith(prefix):
-                    history[idx] = snippet
-                    return
-            history.append(snippet)
-            return
+        for regex in (_SERIES_LABEL_RE, _AXES_LIM_RE):
+            m = regex.match(snippet)
+            if m:
+                prefix = m.group(1)
+                for idx, existing in enumerate(history):
+                    if "\n" not in existing and existing.startswith(prefix):
+                        history[idx] = snippet
+                        return
+                history.append(snippet)
+                return
         for group in _IDEMPOTENT_PLOT_PREFIXES:
             if any(snippet.startswith(p) for p in group):
                 for idx, existing in enumerate(history):
