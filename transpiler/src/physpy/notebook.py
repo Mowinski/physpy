@@ -252,6 +252,41 @@ class NotebookSession:
         except Exception:
             pass
 
+    def capture_plot(self, target: Any) -> tuple[str, dict[str, Any]]:
+        """Capture a matplotlib target, store an isolated Figure copy for REPL editing, and render."""
+        fig = resolve_figure(target)
+        self._plot_seq += 1
+        plot_id = f"plot_{self._plot_seq}"
+        stored_plot_id = ""
+        try:
+            base_copy = copy_figure(fig)
+            work_copy = copy_figure(base_copy)
+            self.plot_store[plot_id] = PlotReplEntry(
+                plot_id=plot_id,
+                base_fig=base_copy,
+                work_fig=work_copy,
+            )
+            stored_plot_id = plot_id
+            while len(self.plot_store) > self.MAX_STORED_PLOTS:
+                oldest_key = next(iter(self.plot_store))
+                del self.plot_store[oldest_key]
+        except Exception as exc:
+            try:
+                sys.__stderr__.write(f"[physpy] Failed to store plot copy {plot_id}: {exc}\n")
+                sys.__stderr__.flush()
+            except Exception:
+                pass
+        bundle = render_plot_bundle(fig, close_fig=True)
+        return (
+            bundle["png"],
+            {
+                "plot_id": stored_plot_id,
+                "svg": bundle["svg"],
+                "pdf": bundle["pdf"],
+                "axes": bundle["axes"],
+            },
+        )
+
     def run_cell(self, source: str, filename: str = "<cell>") -> CellResult:
         non_table_buf = io.StringIO()
         out_buf = _CellStdout(non_table_buf)
@@ -315,32 +350,9 @@ class NotebookSession:
         cell_latex: str | None = None
 
         def _capture_plot(target: Any) -> None:
-            fig = resolve_figure(target)
-            self._plot_seq += 1
-            plot_id = f"plot_{self._plot_seq}"
-            try:
-                base_copy = copy_figure(fig)
-                work_copy = copy_figure(base_copy)
-                self.plot_store[plot_id] = PlotReplEntry(
-                    plot_id=plot_id,
-                    base_fig=base_copy,
-                    work_fig=work_copy,
-                )
-                while len(self.plot_store) > self.MAX_STORED_PLOTS:
-                    oldest_key = next(iter(self.plot_store))
-                    del self.plot_store[oldest_key]
-            except Exception:
-                pass
-            bundle = render_plot_bundle(fig, close_fig=True)
-            cell_plots.append(bundle["png"])
-            cell_plot_meta.append(
-                {
-                    "plot_id": plot_id,
-                    "svg": bundle["svg"],
-                    "pdf": bundle["pdf"],
-                    "axes": bundle["axes"],
-                }
-            )
+            png_b64, meta = self.capture_plot(target)
+            cell_plots.append(png_b64)
+            cell_plot_meta.append(meta)
 
         def _capture_table(target: Any) -> None:
             cell_tables.append(extract_table_data(target))

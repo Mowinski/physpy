@@ -38,7 +38,7 @@ export interface OutputsManagerDeps {
 }
 
 export interface OutputsManagerController {
-  snapshotNotebookOutputs: () => NotebookOutputsFile;
+  snapshotNotebookOutputs: (includePlotMeta?: boolean) => NotebookOutputsFile;
   renderExportedBar: (bar: HTMLDivElement, exported: Record<string, string>) => void;
   applySavedCellOutput: (
     cell: CellState,
@@ -64,7 +64,7 @@ export function createOutputsManagerController(
     return `${dir}.${stem}.ppyout`;
   }
 
-  function serializeCellOutput(cell: CellState): SavedCellOutput | null {
+  function serializeCellOutput(cell: CellState, includePlotMeta = true): SavedCellOutput | null {
     const hasAny =
       !cell.outputWrap.hidden ||
       cell.runCount !== null ||
@@ -84,17 +84,20 @@ export function createOutputsManagerController(
       stderr: cell.lastStderr,
       tables: cell.lastTables,
       plots: [...cell.lastPlots],
+      ...(includePlotMeta && cell.lastPlotMeta && cell.lastPlotMeta.length > 0
+        ? { plotMeta: [...cell.lastPlotMeta] }
+        : {}),
       latex: cell.lastLatex,
       tableViewMode: cell.tableViewMode,
     };
   }
 
-  function snapshotNotebookOutputs(): NotebookOutputsFile {
+  function snapshotNotebookOutputs(includePlotMeta = true): NotebookOutputsFile {
     return {
       version: 1,
       execCounter: deps.getExecCounter(),
       allExports: { ...deps.getSessionRuntimeExports() },
-      cells: deps.getCells().map(serializeCellOutput),
+      cells: deps.getCells().map((c) => serializeCellOutput(c, includePlotMeta)),
     };
   }
 
@@ -360,7 +363,7 @@ export function createOutputsManagerController(
   async function writeOutputsSidecarNow(notebookPath: string | null = deps.getCurrentPath()): Promise<void> {
     if (!backend.inTauri || !notebookPath || deps.isCsvPath(notebookPath) || deps.isLatexPath(notebookPath)) return;
     const sidecarPath = getOutputsSidecarPath(notebookPath);
-    const snapshot = snapshotNotebookOutputs();
+    const snapshot = snapshotNotebookOutputs(false);
     const hasAnyCellOutput = snapshot.cells.some((c) => c !== null);
     const hasExports = Object.keys(snapshot.allExports).length > 0;
     if (!hasAnyCellOutput && !hasExports) {

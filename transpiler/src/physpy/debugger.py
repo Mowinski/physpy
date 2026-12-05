@@ -224,11 +224,14 @@ def debug_cell(
     cell_exports: dict[str, Any] = {}
     cell_consts: set[str] = set()
     cell_plots: list[str] = []
+    cell_plot_meta: list[dict[str, Any]] = []
     cell_tables: list[dict[str, Any]] = []
     cell_latex: str | None = None
 
     def _capture_plot(target: Any) -> None:
-        cell_plots.append(render_plot_png_base64(target))
+        png_b64, meta = session.capture_plot(target)
+        cell_plots.append(png_b64)
+        cell_plot_meta.append(meta)
 
     def _capture_table(target: Any) -> None:
         cell_tables.append(extract_table_data(target))
@@ -362,6 +365,7 @@ def debug_cell(
         exported={k: _short_repr(v) for k, v in cell_exports.items()},
         all_exports=session.summary(),
         plots=cell_plots,
+        plot_meta=cell_plot_meta,
         latex=cell_latex,
         tables=cell_tables,
         non_table_stdout=non_table_buf.getvalue(),

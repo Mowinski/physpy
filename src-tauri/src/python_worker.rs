@@ -630,14 +630,21 @@ pub(crate) async fn check_plot_available(plot_id: String) -> Result<bool, String
         return Ok(false);
     }
     blocking(move || {
-        let maybe = try_with_worker(|w| {
-            let resp = w.send(&serde_json::json!({
-                "cmd": "check_plot",
-                "plot_id": plot_id,
-            }))?;
-            Ok(resp.get("available").and_then(|v| v.as_bool()).unwrap_or(false))
-        })?;
-        Ok(maybe.unwrap_or(false))
+        let mut guard = worker_mutex().lock().map_err(|e| e.to_string())?;
+        let Some(w) = guard.as_mut() else {
+            return Ok(false);
+        };
+        let res = w.send(&serde_json::json!({
+            "cmd": "check_plot",
+            "plot_id": plot_id,
+        }));
+        match res {
+            Ok(resp) => Ok(resp.get("available").and_then(|v| v.as_bool()).unwrap_or(false)),
+            Err(e) => {
+                *guard = None;
+                Err(e)
+            }
+        }
     })
     .await
 }
