@@ -9,6 +9,7 @@ import { basicSetup } from "codemirror";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import * as backend from "./backend";
+import type { LatexViewState } from "./types";
 import { SYMBOLS } from "./editor/symbols";
 import { parseLatexLog, type LatexLogEntry } from "./latexLogParser";
 import {
@@ -420,6 +421,8 @@ export class LatexEditorController {
   private lastRenderedTarget = "";
   private pdfRenderSeq = 0;
   private synctexHighlightTimer: number | undefined;
+  private restoreSeq = 0;
+  private pendingPdfScroll: { top: number; left: number } | null = null;
 
   constructor(opts: LatexEditorOptions) {
     this.opts = opts;
@@ -1121,20 +1124,62 @@ export class LatexEditorController {
     this.btnConfig.textContent = `⚙️ ${targetLabel}${outputLabel}`;
   }
 
-  public load(content: string, opts: { path: string | null; dirty: boolean }): void {
+  public getViewState(): LatexViewState {
+    const sel = this.editorView.state.selection.main;
+    return {
+      scrollTop: this.editorView.scrollDOM.scrollTop,
+      scrollLeft: this.editorView.scrollDOM.scrollLeft,
+      cursorAnchor: sel.anchor,
+      cursorHead: sel.head,
+      pdfScrollTop: this.pdfScrollEl.scrollTop,
+      pdfScrollLeft: this.pdfScrollEl.scrollLeft,
+    };
+  }
+
+  public load(
+    content: string,
+    opts: { path: string | null; dirty: boolean; viewState?: LatexViewState },
+  ): void {
+    const seq = ++this.restoreSeq;
     const prevTarget = this.resolveTargetPath(this.currentFilePath) ?? "";
     this.currentFilePath = opts.path;
+    const vs = opts.viewState;
+    const anchor = vs ? Math.max(0, Math.min(content.length, vs.cursorAnchor)) : 0;
+    const head = vs ? Math.max(0, Math.min(content.length, vs.cursorHead)) : 0;
     this.suppressChange = true;
     this.editorView.dispatch({
       changes: { from: 0, to: this.editorView.state.doc.length, insert: content },
+      selection: { anchor, head },
     });
     this.suppressChange = false;
     this.markSaved(!opts.dirty);
+
+    const applyEditorScroll = () => {
+      if (this.restoreSeq !== seq) return;
+      this.editorView.scrollDOM.scrollTop = vs ? vs.scrollTop : 0;
+      this.editorView.scrollDOM.scrollLeft = vs ? vs.scrollLeft : 0;
+    };
+    applyEditorScroll();
+    this.editorView.requestMeasure({ read() {}, write: applyEditorScroll });
+    requestAnimationFrame(applyEditorScroll);
+
+    this.pendingPdfScroll = vs ? { top: vs.pdfScrollTop, left: vs.pdfScrollLeft } : null;
 
     const nextTarget = this.resolveTargetPath(this.currentFilePath) ?? "";
     // Load existing compiled PDF preview if target changed or no PDF rendered yet
     if (nextTarget !== prevTarget || !this.lastPdfBytes) {
       void this.tryLoadExistingPdfPreview();
+    } else if (vs) {
+      const pdfTop = vs.pdfScrollTop;
+      const pdfLeft = vs.pdfScrollLeft;
+      const applyPdfScroll = () => {
+        if (this.restoreSeq !== seq) return;
+        this.pdfScrollEl.scrollTop = pdfTop;
+        this.pdfScrollEl.scrollLeft = pdfLeft;
+      };
+      applyPdfScroll();
+      requestAnimationFrame(applyPdfScroll);
+      this.pendingPdfScroll = null;
     }
   }
 
@@ -1142,11 +1187,16 @@ export class LatexEditorController {
     return this.editorView.state.doc.toString();
   }
 
-  public focus(): void {
-    this.editorView.focus();
+  public focus(preventScroll = false): void {
+    if (preventScroll) {
+      this.editorView.contentDOM.focus({ preventScroll: true });
+    } else {
+      this.editorView.focus();
+    }
   }
 
   public scrollToOffset(offset: number): void {
+    this.restoreSeq++;
     const safePos = Math.max(0, Math.min(this.editorView.state.doc.length, offset));
     this.editorView.dispatch({
       selection: { anchor: safePos },
@@ -1309,7 +1359,12 @@ export class LatexEditorController {
       this.pdfScrollEl.hidden = false;
       this.pdfEmptyEl.hidden = true;
 
-      if (preserveScroll) {
+      if (this.pendingPdfScroll) {
+        const { top, left } = this.pendingPdfScroll;
+        this.pendingPdfScroll = null;
+        this.pdfScrollEl.scrollTop = top;
+        this.pdfScrollEl.scrollLeft = left;
+      } else if (preserveScroll) {
         this.pdfScrollEl.scrollTop = prevScrollTop;
         this.pdfScrollEl.scrollLeft = prevScrollLeft;
       } else {
@@ -1424,6 +1479,7 @@ export class LatexEditorController {
   }
 
   private jumpToLine(lineNum: number): void {
+    this.restoreSeq++;
     const doc = this.editorView.state.doc;
     if (lineNum < 1 || lineNum > doc.lines) return;
     const lineInfo = doc.line(lineNum);
@@ -1435,6 +1491,7 @@ export class LatexEditorController {
   }
 
   public jumpToLineAndHighlight(lineNum: number): void {
+    this.restoreSeq++;
     const doc = this.editorView.state.doc;
     if (lineNum < 1 || lineNum > doc.lines) return;
     const lineInfo = doc.line(lineNum);

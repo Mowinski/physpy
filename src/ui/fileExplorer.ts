@@ -104,9 +104,29 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     return true;
   }
 
+  function getActiveEditorFilePath(): string | null {
+    const activeTab = deps.getActiveTab();
+    if (!activeTab || activeTab.kind === "settings") return null;
+    return activeTab.path ?? null;
+  }
+
   function highlightActiveFileInTree() {
+    const activePath = getActiveEditorFilePath();
+    selectedTreePath = activePath;
+    selectedTreeIsDir = false;
+    let highlighted = false;
     for (const row of fileTreeEl.querySelectorAll<HTMLElement>(".tree-row")) {
-      row.classList.toggle("active", row.dataset.path === deps.getCurrentPath());
+      const p = row.dataset.path;
+      const isMatch = Boolean(
+        !highlighted &&
+          activePath &&
+          p &&
+          row.classList.contains("is-file") &&
+          pathsMatch(p, activePath),
+      );
+      if (isMatch) highlighted = true;
+      row.classList.toggle("active", isMatch);
+      row.classList.remove("selected");
     }
   }
 
@@ -319,7 +339,6 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
   function syncTreeSelectionAndCutClasses() {
     for (const row of fileTreeEl.querySelectorAll<HTMLElement>(".tree-row")) {
       const p = row.dataset.path;
-      row.classList.toggle("selected", Boolean(p && p === selectedTreePath));
       row.classList.toggle("is-cut", Boolean(p && fileClipboard?.mode === "cut" && fileClipboard.path === p));
     }
   }
@@ -539,8 +558,14 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     row.style.paddingLeft = `${10 + depth * 14}px`;
     row.dataset.path = entry.path;
     row.title = workspaceRoot?.name ? `${workspaceRoot.name} (${entry.path})` : entry.path;
-    if (entry.path === deps.getCurrentPath()) row.classList.add("active");
-    if (entry.path === selectedTreePath) row.classList.add("selected");
+    const activePath = getActiveEditorFilePath();
+    if (
+      activePath &&
+      pathsMatch(entry.path, activePath) &&
+      !fileTreeEl.querySelector(".tree-row.active")
+    ) {
+      row.classList.add("active");
+    }
     if (fileClipboard?.mode === "cut" && fileClipboard.path === entry.path) row.classList.add("is-cut");
 
     const icon = document.createElement("span");
@@ -679,7 +704,6 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     row.style.paddingLeft = "10px";
     row.dataset.path = root.path;
     row.title = root.name ? `${root.name} (${root.path})` : root.path;
-    if (root.path === selectedTreePath) row.classList.add("selected");
 
     const icon = document.createElement("span");
     icon.className = "tree-icon";
@@ -805,8 +829,6 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         row.style.paddingLeft = `${10 + depth * 14}px`;
         row.dataset.path = entry.path;
         row.title = entry.path;
-        if (entry.path === deps.getCurrentPath()) row.classList.add("active");
-        if (entry.path === selectedTreePath) row.classList.add("selected");
         if (fileClipboard?.mode === "cut" && fileClipboard.path === entry.path) row.classList.add("is-cut");
 
         const icon = document.createElement("span");

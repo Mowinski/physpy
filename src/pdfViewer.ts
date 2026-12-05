@@ -264,7 +264,7 @@ export class PdfViewerController {
   }
 
   public focus(): void {
-    this.scrollEl.focus();
+    this.scrollEl.focus({ preventScroll: true });
   }
 
   public saveCurrentPosition(): void {
@@ -307,6 +307,16 @@ export class PdfViewerController {
       this.lastPdfBytes &&
       this.numPages > 0
     ) {
+      const savedPos = loadSavedPdfPosition(filePath);
+      if (savedPos) {
+        const applyPos = () => {
+          if (this.currentFilePath !== filePath) return;
+          this.scrollEl.scrollTop = savedPos.scrollTop;
+          this.scrollEl.scrollLeft = savedPos.scrollLeft;
+        };
+        applyPos();
+        requestAnimationFrame(applyPos);
+      }
       return;
     }
 

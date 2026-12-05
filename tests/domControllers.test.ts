@@ -11,6 +11,9 @@ vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
 
 import { CsvEditorController } from "../src/csvEditor";
 import { LatexEditorController } from "../src/latexEditor";
+import { createFileExplorerController } from "../src/ui/fileExplorer";
+import { createTabsManagerController } from "../src/ui/tabsManager";
+import type { TabDoc } from "../src/types";
 import { generateStaticNotebookHtml } from "../src/htmlExport";
 import {
   createEditor,
@@ -287,7 +290,302 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       // Scroll to offset
       ctrl.scrollToOffset(10);
 
+      // View state persistence across tab loads
+      const vsBefore = ctrl.getViewState();
+      expect(vsBefore.cursorAnchor).toBe(10);
+      expect(vsBefore.cursorHead).toBe(10);
+
+      ctrl.load("\\section{Other}\n", { path: "/workspace/other.tex", dirty: false });
+      expect(ctrl.getViewState().cursorAnchor).toBe(0);
+
+      ctrl.load(texSrc, {
+        path: "/workspace/report.tex",
+        dirty: false,
+        viewState: { ...vsBefore, scrollTop: 240, scrollLeft: 12 },
+      });
+      const vsAfter = ctrl.getViewState();
+      expect(vsAfter.cursorAnchor).toBe(10);
+      expect(vsAfter.cursorHead).toBe(10);
+      expect(vsAfter.scrollTop).toBe(240);
+      expect(vsAfter.scrollLeft).toBe(12);
+
       container.remove();
+    });
+  });
+
+  describe("TabsManagerController view-state preservation", () => {
+    it("saves and restores notebook scroll position, active cell, and cursor selection across tab switches", () => {
+      const tabsListEl = document.createElement("div");
+      const notebookEl = document.createElement("div");
+      const settingsViewEl = document.createElement("div");
+      const csvViewEl = document.createElement("div");
+      const latexViewEl = document.createElement("div");
+      const imageViewEl = document.createElement("div");
+      const pdfViewEl = document.createElement("div");
+      const emptyWorkspaceEl = document.createElement("div");
+      document.body.append(notebookEl);
+
+      const tabs: TabDoc[] = [];
+      let activeTabId = 0;
+      let nextTabId = 1;
+      let currentPath: string | null = null;
+      let dirty = false;
+      let cells: CellState[] = [];
+      let lastFocusedCell: CellState | null = null;
+
+      const loadDocumentIntoCells = (src: string) => {
+        for (const c of cells) c.view.destroy();
+        cells = [];
+        notebookEl.innerHTML = "";
+        const blocks = src.split(/\n---\n/);
+        for (const block of blocks) {
+          const card = document.createElement("div");
+          const editorHost = document.createElement("div");
+          card.append(editorHost);
+          notebookEl.append(card);
+          const view = createEditor({ parent: editorHost, doc: block, isCode: true });
+          cells.push({
+            id: cells.length + 1,
+            kind: "code",
+            title: "",
+            el: card,
+            view,
+            collapseMode: "expanded",
+            mdEditing: false,
+          } as unknown as CellState);
+        }
+      };
+
+      const tabsCtrl = createTabsManagerController({
+        getTabs: () => tabs,
+        getActiveTabId: () => activeTabId,
+        setActiveTabId: (id) => { activeTabId = id; },
+        allocTabId: () => nextTabId++,
+        getCurrentPath: () => currentPath,
+        setCurrentPath: (p) => { currentPath = p; },
+        getDirty: () => dirty,
+        setDirty: (v) => { dirty = v; },
+        getCells: () => cells,
+        getLastFocusedCell: () => lastFocusedCell,
+        setLastFocusedCell: (c) => { lastFocusedCell = c; },
+        applyCellKindUI: () => {},
+        getRootDir: () => null,
+        getWorkspaceRoots: () => [],
+        getExcludedWorkspacePaths: () => [],
+        getActiveProjectPath: () => null,
+        getHasCustomWorkspaceState: () => false,
+        getActiveTab: () => tabs.find((t) => t.id === activeTabId),
+        tabDisplayName: (t) => t.path ?? t.untitledName,
+        updateTitle: () => {},
+        setStatus: () => {},
+        serializeDocument: () => cells.map((c) => c.view.state.doc.toString()).join("\n---\n"),
+        snapshotNotebookOutputs: () => ({ version: 1, execCounter: 0, allExports: {}, cells: [] }),
+        persistCollapsedStateForActiveTab: () => {},
+        loadDocumentIntoCells,
+        clearNotebookCells: () => {
+          for (const c of cells) c.view.destroy();
+          cells = [];
+        },
+        renderSessionExports: () => {},
+        renderOutline: () => {},
+        highlightActiveFileInTree: () => {},
+        ensureActiveTabInterpreter: async () => {},
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        getCsvEditor: () => ({} as any),
+        getLatexEditor: () => ({} as any),
+        getPdfViewer: () => ({} as any),
+        loadImagePreviewTab: async () => {},
+        loadSettingsScope: async () => {},
+        getSettingsTabCtrl: () => ({} as any),
+        fileIcon: () => "⚛",
+        resolveTabKindForPath: () => "notebook",
+        refreshPython: async () => {},
+        getCsvEditorInstance: () => null,
+        getLatexEditorInstance: () => null,
+        getPdfViewerInstance: () => null,
+        tabsListEl,
+        notebookEl,
+        settingsViewEl,
+        csvViewEl,
+        latexViewEl,
+        imageViewEl,
+        pdfViewEl,
+        emptyWorkspaceEl,
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getActiveInterpreterInfo: () => null,
+        updateActiveInterpreterUI: () => {},
+        getActiveTabSerializedContent: () => cells.map((c) => c.view.state.doc.toString()).join("\n---\n"),
+        triggerAutoSave: async () => {},
+        clearAutoSaveTimer: () => {},
+        saveFile: async () => true,
+        updateCollapseToolbarButtons: () => {},
+      });
+
+      const tabA = tabsCtrl.createNewTab({ path: "/tmp/a.ppy", content: "x = 1\n---\ny = 234567\nz = 89" });
+      // Focus cell 1, set selection & scroll position in Tab A, then blur (simulating tab click)
+      cells[1].view.focus();
+      cells[1].view.dispatch({ selection: { anchor: 4, head: 9 } });
+      lastFocusedCell = cells[1];
+      cells[1].view.contentDOM.blur();
+      notebookEl.scrollTop = 420;
+      notebookEl.scrollLeft = 15;
+
+      // Switch to Tab B
+      const tabB = tabsCtrl.createNewTab({ path: "/tmp/b.ppy", content: "alpha = 10\nbeta = 20" });
+      expect(notebookEl.scrollTop).toBe(0);
+      cells[0].view.focus();
+      cells[0].view.dispatch({ selection: { anchor: 6, head: 6 } });
+      lastFocusedCell = cells[0];
+      cells[0].view.contentDOM.blur();
+      notebookEl.scrollTop = 180;
+
+      // Switch back to Tab A
+      tabsCtrl.switchToTab(tabA.id);
+      expect(notebookEl.scrollTop).toBe(420);
+      expect(notebookEl.scrollLeft).toBe(15);
+      expect(lastFocusedCell).toBe(cells[1]);
+      expect(cells[1].view.state.selection.main.anchor).toBe(4);
+      expect(cells[1].view.state.selection.main.head).toBe(9);
+
+      // Switch back to Tab B
+      tabsCtrl.switchToTab(tabB.id);
+      expect(notebookEl.scrollTop).toBe(180);
+      expect(lastFocusedCell).toBe(cells[0]);
+      expect(cells[0].view.state.selection.main.anchor).toBe(6);
+
+      // Verify custom hover tooltip displays full filename and path on tab hover
+      vi.useFakeTimers();
+      try {
+        document.body.append(tabsListEl);
+        tabsCtrl.renderTabsBar();
+        const tabEls = tabsListEl.querySelectorAll<HTMLElement>(".tab-item");
+        expect(tabEls.length).toBe(2);
+        tabEls[0].dispatchEvent(new MouseEvent("mouseenter"));
+        vi.advanceTimersByTime(250);
+        const tooltip = document.getElementById("tab-hover-tooltip");
+        expect(tooltip).not.toBeNull();
+        expect(tooltip?.hidden).toBe(false);
+        expect(tooltip?.querySelector(".tab-hover-tooltip-name")?.textContent).toBe("/tmp/a.ppy");
+        expect(tabEls[0].getAttribute("aria-describedby")).toBe("tab-hover-tooltip");
+
+        // Escape dismisses tooltip
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        expect(tooltip?.hidden).toBe(true);
+        expect(tabEls[0].getAttribute("aria-describedby")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        tabsListEl.remove();
+        document.getElementById("tab-hover-tooltip")?.remove();
+      }
+
+      for (const c of cells) c.view.destroy();
+      notebookEl.remove();
+    });
+  });
+
+  describe("FileExplorerController active file highlight", () => {
+    it("highlights strictly the single currently open editor file and never leaves stale selection highlights", () => {
+      const sidebarEl = document.createElement("aside");
+      const fileTreeEl = document.createElement("div");
+      const sidebarRootNameEl = document.createElement("span");
+      sidebarEl.append(sidebarRootNameEl, fileTreeEl);
+      document.body.append(sidebarEl);
+
+      const rowA = document.createElement("div");
+      rowA.className = "tree-row is-file selected active";
+      rowA.dataset.path = "/workspace/a.ppy";
+      const rowB = document.createElement("div");
+      rowB.className = "tree-row is-file selected";
+      rowB.dataset.path = "/workspace/b.ppy";
+      const rowDir = document.createElement("div");
+      rowDir.className = "tree-row is-dir selected";
+      rowDir.dataset.path = "/workspace/sub";
+      fileTreeEl.append(rowA, rowB, rowDir);
+
+      let activeTab: TabDoc | undefined = {
+        id: 1,
+        kind: "notebook",
+        path: "/workspace/a.ppy",
+        untitledName: "untitled-1.ppy",
+        content: "",
+        dirty: false,
+      };
+
+      const explorer = createFileExplorerController({
+        getRootDir: () => "/workspace",
+        setRootDir: () => {},
+        getCurrentPath: () => activeTab?.path ?? null,
+        setCurrentPath: () => {},
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getWorkspaceRoots: () => [],
+        setWorkspaceRoots: () => {},
+        getExcludedWorkspacePaths: () => [],
+        setExcludedWorkspacePaths: () => {},
+        getActiveProjectPath: () => null,
+        setActiveProjectPath: () => {},
+        getHasCustomWorkspaceState: () => false,
+        setHasCustomWorkspaceState: () => {},
+        getTabs: () => (activeTab ? [activeTab] : []),
+        getActiveTabId: () => activeTab?.id ?? 0,
+        setActiveTabId: () => {},
+        getActiveTab: () => activeTab,
+        setStatus: () => {},
+        requireTauri: () => false,
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        syncRootDirFromWorkspace: () => {},
+        saveSessionState: () => {},
+        saveActiveTabSnapshot: () => {},
+        renderTabsBar: () => {},
+        updateTitle: () => {},
+        createNewTab: () => activeTab!,
+        switchToTab: () => {},
+        closeTab: () => {},
+        closeTabsWhere: () => {},
+        openSettingsTab: () => false,
+        resetSession: async () => true,
+        refreshPython: async () => {},
+        applyHierarchicalConfig: async () => null,
+        applyConstantOverridesEverywhere: () => {},
+        updateActiveInterpreterUI: () => {},
+        autoSelectWorkspacePython: async () => {},
+        openIpynbImportDialog: async () => {},
+        insertMediaCellWithFile: () => {},
+        isSupportedFilePath: () => true,
+        isImagePath: () => false,
+        isPdfPath: () => false,
+        isCsvPath: () => false,
+        isLatexPath: () => false,
+        resolveTabKindForPath: () => "notebook",
+        loadOutputsSidecarForTab: async () => {},
+        sidebarEl,
+        fileTreeEl,
+        sidebarRootNameEl,
+        attachDialogLightDismiss: () => {},
+      });
+
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(1);
+      expect(fileTreeEl.querySelectorAll(".tree-row.selected").length).toBe(0);
+      expect(rowA.classList.contains("active")).toBe(true);
+      expect(rowB.classList.contains("active")).toBe(false);
+
+      // Switch to tab B -> only B is highlighted
+      activeTab = { ...activeTab, id: 2, path: "/workspace/b.ppy" };
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(1);
+      expect(rowA.classList.contains("active")).toBe(false);
+      expect(rowB.classList.contains("active")).toBe(true);
+
+      // Switch to Settings tab -> no file is highlighted
+      activeTab = { ...activeTab, id: 3, kind: "settings", path: null };
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(0);
+
+      sidebarEl.remove();
     });
   });
 });

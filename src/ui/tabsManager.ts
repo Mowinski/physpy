@@ -17,6 +17,9 @@ export interface TabsManagerDeps {
   getDirty: () => boolean;
   setDirty: (val: boolean) => void;
   getCells: () => CellState[];
+  getLastFocusedCell: () => CellState | null;
+  setLastFocusedCell: (cell: CellState | null) => void;
+  applyCellKindUI: (cell: CellState) => void;
   getRootDir: () => string | null;
   getWorkspaceRoots: () => WorkspaceRoot[];
   getExcludedWorkspacePaths: () => string[];
@@ -97,6 +100,176 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     emptyWorkspaceEl,
   } = deps;
   let untitledCounter = 1;
+  let notebookRestoreToken = 0;
+  let cleanupNotebookRestoreListeners: (() => void) | null = null;
+
+  const TOOLTIP_ID = "tab-hover-tooltip";
+  let tabTooltipEl: HTMLDivElement | null = null;
+  let tabTooltipNameEl: HTMLDivElement | null = null;
+  let tabTooltipPathEl: HTMLDivElement | null = null;
+  let tooltipShowTimer: number | undefined;
+  let tooltipHideTimer: number | undefined;
+  let tooltipOpen = false;
+  let tooltipAnchorEl: HTMLElement | null = null;
+  const supportsPopover =
+    typeof HTMLElement !== "undefined" &&
+    "popover" in HTMLElement.prototype &&
+    typeof HTMLElement.prototype.showPopover === "function";
+
+  function ensureTabTooltip(): HTMLDivElement {
+    if (tabTooltipEl && tabTooltipEl.isConnected) return tabTooltipEl;
+    const existing = document.getElementById(TOOLTIP_ID) as HTMLDivElement | null;
+    if (existing) existing.remove();
+
+    const tip = document.createElement("div");
+    tip.id = TOOLTIP_ID;
+    tip.className = "tab-hover-tooltip";
+    tip.setAttribute("role", "tooltip");
+    if (supportsPopover) {
+      tip.setAttribute("popover", "manual");
+    } else {
+      tip.hidden = true;
+    }
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "tab-hover-tooltip-name";
+    const pathEl = document.createElement("div");
+    pathEl.className = "tab-hover-tooltip-path";
+    tip.append(nameEl, pathEl);
+
+    tip.addEventListener("mouseenter", () => {
+      window.clearTimeout(tooltipHideTimer);
+    });
+    tip.addEventListener("mouseleave", () => {
+      scheduleHideTabTooltip(100);
+    });
+
+    document.body.append(tip);
+    tabTooltipEl = tip;
+    tabTooltipNameEl = nameEl;
+    tabTooltipPathEl = pathEl;
+    return tip;
+  }
+
+  function hideTabTooltip() {
+    window.clearTimeout(tooltipShowTimer);
+    window.clearTimeout(tooltipHideTimer);
+    if (tooltipAnchorEl) {
+      if (tooltipAnchorEl.getAttribute("aria-describedby") === TOOLTIP_ID) {
+        tooltipAnchorEl.removeAttribute("aria-describedby");
+      }
+      tooltipAnchorEl = null;
+    }
+    if (!tabTooltipEl) {
+      tooltipOpen = false;
+      return;
+    }
+    if (supportsPopover) {
+      try {
+        if (tabTooltipEl.matches(":popover-open")) {
+          tabTooltipEl.hidePopover();
+        }
+      } catch {
+        tabTooltipEl.hidden = true;
+      }
+    } else {
+      tabTooltipEl.hidden = true;
+    }
+    tooltipOpen = false;
+  }
+
+  function scheduleHideTabTooltip(delayMs = 120) {
+    window.clearTimeout(tooltipShowTimer);
+    window.clearTimeout(tooltipHideTimer);
+    tooltipHideTimer = window.setTimeout(() => {
+      hideTabTooltip();
+    }, delayMs);
+  }
+
+  function showTabTooltipFor(anchor: HTMLElement, tab: TabDoc) {
+    window.clearTimeout(tooltipShowTimer);
+    window.clearTimeout(tooltipHideTimer);
+    if (!anchor.isConnected) {
+      hideTabTooltip();
+      return;
+    }
+
+    const tip = ensureTabTooltip();
+    const isSettings = tab.kind === "settings";
+    const fullName = isSettings
+      ? "PhysPy Configuration (Global & Local)"
+      : deps.tabDisplayName(tab);
+    const fullPath = !isSettings && tab.path && tab.path !== fullName ? tab.path : "";
+
+    if (tabTooltipNameEl) tabTooltipNameEl.textContent = fullName;
+    if (tabTooltipPathEl) {
+      tabTooltipPathEl.textContent = fullPath;
+      tabTooltipPathEl.hidden = !fullPath;
+    }
+
+    if (tooltipAnchorEl && tooltipAnchorEl !== anchor) {
+      if (tooltipAnchorEl.getAttribute("aria-describedby") === TOOLTIP_ID) {
+        tooltipAnchorEl.removeAttribute("aria-describedby");
+      }
+    }
+    tooltipAnchorEl = anchor;
+    anchor.setAttribute("aria-describedby", TOOLTIP_ID);
+
+    if (supportsPopover) {
+      try {
+        if (!tip.matches(":popover-open")) {
+          tip.showPopover();
+        }
+      } catch {
+        tip.hidden = false;
+      }
+    } else {
+      tip.hidden = false;
+    }
+    tooltipOpen = true;
+
+    const rect = anchor.getBoundingClientRect();
+    const margin = 8;
+    const tipWidth = tip.offsetWidth || 200;
+    const tipHeight = tip.offsetHeight || 28;
+    const maxLeft = Math.max(margin, window.innerWidth - tipWidth - margin);
+    const left = Math.max(margin, Math.min(Math.round(rect.left), maxLeft));
+    let top = Math.round(rect.bottom + 6);
+    if (top + tipHeight > window.innerHeight - margin && rect.top - tipHeight - 6 >= margin) {
+      top = Math.round(rect.top - tipHeight - 6);
+    }
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  }
+
+  function scheduleShowTabTooltip(anchor: HTMLElement, tab: TabDoc) {
+    window.clearTimeout(tooltipHideTimer);
+    window.clearTimeout(tooltipShowTimer);
+    if (tooltipOpen) {
+      showTabTooltipFor(anchor, tab);
+      return;
+    }
+    tooltipShowTimer = window.setTimeout(() => {
+      showTabTooltipFor(anchor, tab);
+    }, 220);
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && tooltipOpen) {
+      hideTabTooltip();
+    }
+  });
+  tabsListEl.parentElement?.addEventListener("scroll", () => {
+    if (tooltipOpen) hideTabTooltip();
+  }, { passive: true });
+
+  function cancelPendingNotebookRestore() {
+    notebookRestoreToken++;
+    if (cleanupNotebookRestoreListeners) {
+      cleanupNotebookRestoreListeners();
+      cleanupNotebookRestoreListeners = null;
+    }
+  }
 
 
   function saveActiveTabSnapshot() {
@@ -104,16 +277,43 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     if (cur && cur.kind !== "settings") {
       cur.content = deps.getActiveTabSerializedContent();
       if (cur.kind === "notebook" || !cur.kind) {
-        cur.collapsedCells = deps.getCells().map((c) => c.collapseMode);
+        const cells = deps.getCells();
+        cur.collapsedCells = cells.map((c) => c.collapseMode);
         cur.savedOutputs = deps.snapshotNotebookOutputs();
+        if (!notebookEl.hidden) {
+          let activeIdx = cells.findIndex(
+            (c) => c.view.hasFocus || c.el.contains(document.activeElement),
+          );
+          if (activeIdx < 0) {
+            const last = deps.getLastFocusedCell();
+            if (last) activeIdx = cells.indexOf(last);
+          }
+          const activeCell = activeIdx >= 0 ? cells[activeIdx] : cells[0];
+          const mainSel = activeCell?.view.state.selection.main;
+          cur.notebookViewState = {
+            scrollTop: notebookEl.scrollTop,
+            scrollLeft: notebookEl.scrollLeft,
+            activeCellIdx: activeIdx >= 0 ? activeIdx : 0,
+            cursorAnchor: mainSel?.anchor ?? 0,
+            cursorHead: mainSel?.head ?? 0,
+            activeCellMdEditing: activeCell?.kind === "markdown" ? activeCell.mdEditing : undefined,
+          };
+        }
+      }
+      if (cur.kind === "latex" && deps.getLatexEditorInstance() && !latexViewEl.hidden) {
+        cur.latexViewState = deps.getLatexEditorInstance()!.getViewState();
       }
       if (cur.kind === "csv" && deps.getCsvEditorInstance()) {
-        const s = deps.getCsvEditorInstance()!.getState();
+        const csvInst = deps.getCsvEditorInstance()!;
+        const s = csvInst.getState();
         cur.csvMode = s.mode;
         cur.csvDelimiter = s.delimiter;
         cur.csvHasHeader = s.hasHeader;
+        if (!csvViewEl.hidden) {
+          cur.csvViewState = csvInst.getViewState();
+        }
       }
-      if (cur.kind === "pdf" && deps.getPdfViewerInstance()) {
+      if (cur.kind === "pdf" && deps.getPdfViewerInstance() && !pdfViewEl.hidden) {
         deps.getPdfViewerInstance()?.saveCurrentPosition();
       }
       cur.path = deps.getCurrentPath();
@@ -147,6 +347,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
   }
 
   function renderTabsBar() {
+    hideTabTooltip();
     tabsListEl.innerHTML = "";
     for (const tab of deps.getTabs()) {
       const isSelected = tab.id === deps.getActiveTabId();
@@ -154,7 +355,11 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       item.className = "tab-item" + (isSelected ? " active" : "");
       item.setAttribute("role", "tab");
       item.setAttribute("aria-selected", String(isSelected));
-      item.title = tab.kind === "settings" ? "PhysPy Configuration (Global & Local)" : (tab.path ?? tab.untitledName);
+      item.dataset.tabFullName =
+        tab.kind === "settings" ? "PhysPy Configuration (Global & Local)" : deps.tabDisplayName(tab);
+      if (tab.path) {
+        item.dataset.tabFullPath = tab.path;
+      }
 
       const icon = document.createElement("span");
       icon.className = "tab-icon";
@@ -172,24 +377,38 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       closeBtn.textContent = tab.dirty ? "●" : "×";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        hideTabTooltip();
         closeTab(tab.id);
       });
 
       item.append(icon, label, closeBtn);
 
+      item.addEventListener("mouseenter", () => {
+        scheduleShowTabTooltip(item, tab);
+      });
+      item.addEventListener("mouseleave", () => {
+        scheduleHideTabTooltip(120);
+      });
+      item.addEventListener("mousedown", () => {
+        hideTabTooltip();
+      });
+
       item.addEventListener("click", (e) => {
         if (e.button !== 0 || e.ctrlKey) return;
+        hideTabTooltip();
         if (tab.id !== deps.getActiveTabId()) switchToTab(tab.id);
       });
       item.addEventListener("auxclick", (e) => {
         if (e.button === 1) {
           e.preventDefault();
+          hideTabTooltip();
           closeTab(tab.id);
         }
       });
       item.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        hideTabTooltip();
         const idx = deps.getTabs().indexOf(tab);
         deps.openContextMenu(e.clientX, e.clientY, [
           { label: "Close", shortcut: formatKeybindingBadge(getKeybinding("close_tab")), run: () => closeTab(tab.id) },
@@ -271,6 +490,8 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     if (deps.getActiveTabId() && deps.getActiveTabId() !== tabId) {
       saveActiveTabSnapshot();
     }
+    hideTabTooltip();
+    cancelPendingNotebookRestore();
     deps.setActiveTabId(target.id);
     emptyWorkspaceEl.hidden = true;
     if (target.kind === "settings") {
@@ -300,10 +521,11 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
         delimiter: target.csvDelimiter,
         hasHeader: target.csvHasHeader ?? true,
         dirty: target.dirty,
+        viewState: target.csvViewState,
       });
       deps.updateTitle();
       deps.renderOutline();
-      deps.getCsvEditor().focus();
+      deps.getCsvEditor().focus(Boolean(target.csvViewState));
       saveSessionState();
       return;
     }
@@ -319,10 +541,11 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       deps.getLatexEditor().load(target.content, {
         path: target.path,
         dirty: target.dirty,
+        viewState: target.latexViewState,
       });
       deps.updateTitle();
       deps.renderOutline();
-      deps.getLatexEditor().focus();
+      deps.getLatexEditor().focus(Boolean(target.latexViewState));
       saveSessionState();
       return;
     }
@@ -402,14 +625,79 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     }
 
     void deps.refreshPython();
-    if (deps.getCells()[0] && deps.getCells()[0].collapseMode === "expanded") {
-      deps.getCells()[0].view.focus();
+    const loadedCells = deps.getCells();
+    const savedVs = target.notebookViewState;
+    if (savedVs) {
+      const clampedIdx = Math.max(0, Math.min(loadedCells.length - 1, savedVs.activeCellIdx));
+      const targetCell = loadedCells[clampedIdx];
+      if (targetCell) {
+        if (targetCell.kind === "markdown" && savedVs.activeCellMdEditing && !targetCell.mdEditing) {
+          targetCell.mdEditing = true;
+          deps.applyCellKindUI(targetCell);
+        }
+        const docLen = targetCell.view.state.doc.length;
+        const anchor = Math.max(0, Math.min(docLen, savedVs.cursorAnchor));
+        const head = Math.max(0, Math.min(docLen, savedVs.cursorHead));
+        targetCell.view.dispatch({ selection: { anchor, head } });
+        deps.setLastFocusedCell(targetCell);
+        const canFocusEditor =
+          targetCell.collapseMode === "expanded" &&
+          targetCell.kind !== "media" &&
+          (targetCell.kind !== "markdown" || targetCell.mdEditing);
+        if (canFocusEditor) {
+          targetCell.view.contentDOM.focus({ preventScroll: true });
+        }
+      } else {
+        deps.setLastFocusedCell(null);
+      }
+
+      const token = ++notebookRestoreToken;
+      let userInteracted = false;
+      const onInteract = () => {
+        userInteracted = true;
+      };
+      notebookEl.addEventListener("wheel", onInteract, { passive: true, once: true });
+      notebookEl.addEventListener("pointerdown", onInteract, { passive: true, once: true });
+      notebookEl.addEventListener("keydown", onInteract, { passive: true, once: true });
+      cleanupNotebookRestoreListeners = () => {
+        notebookEl.removeEventListener("wheel", onInteract);
+        notebookEl.removeEventListener("pointerdown", onInteract);
+        notebookEl.removeEventListener("keydown", onInteract);
+      };
+
+      const applyScroll = () => {
+        if (token !== notebookRestoreToken || userInteracted) return;
+        notebookEl.scrollTop = savedVs.scrollTop;
+        notebookEl.scrollLeft = savedVs.scrollLeft;
+      };
+      applyScroll();
+      requestAnimationFrame(() => {
+        applyScroll();
+        requestAnimationFrame(applyScroll);
+      });
+      const pendingImgs = Array.from(notebookEl.querySelectorAll<HTMLImageElement>("img")).filter(
+        (img) => !img.complete,
+      );
+      for (const img of pendingImgs) {
+        img.addEventListener("load", applyScroll, { once: true });
+        img.addEventListener("error", applyScroll, { once: true });
+      }
+    } else {
+      notebookEl.scrollTop = 0;
+      notebookEl.scrollLeft = 0;
+      if (loadedCells[0] && loadedCells[0].collapseMode === "expanded") {
+        loadedCells[0].view.focus();
+        deps.setLastFocusedCell(loadedCells[0]);
+      } else {
+        deps.setLastFocusedCell(loadedCells[0] ?? null);
+      }
     }
     saveSessionState();
   }
 
   function showEmptyWorkspace() {
     deps.clearAutoSaveTimer();
+    cancelPendingNotebookRestore();
     deps.setActiveTabId(0);
     deps.setCurrentPath(null);
     deps.setDirty(false);
