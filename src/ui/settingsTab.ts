@@ -7,11 +7,13 @@ import {
 } from "../editor/symbols";
 import {
   KEYBINDING_ACTIONS,
+  UNBOUND_KEY,
   eventToKeybinding,
   findAllKeybindingConflicts,
   formatKeybindingBadge,
   formatKeybindingLabel,
   getKeybindingOverrides,
+  isUnboundKey,
   isValidActionId,
   normalizeKeybinding,
   saveKeybindingsToStorage,
@@ -520,8 +522,12 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
       }
       if (inKeybindingsSection && indent > 0) {
         if (isValidActionId(key)) {
-          const norm = normalizeKeybinding(val);
-          if (norm) parsedKeybindings[key] = norm;
+          if (isUnboundKey(val)) {
+            parsedKeybindings[key] = UNBOUND_KEY;
+          } else {
+            const norm = normalizeKeybinding(val);
+            if (norm) parsedKeybindings[key] = norm;
+          }
         }
         continue;
       }
@@ -842,9 +848,10 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
     const items = KEYBINDING_ACTIONS.filter((a) => {
       if (categoryFilter !== "all" && a.category !== categoryFilter) return false;
       if (!query) return true;
-      const curKey = settingsKeybindingOverrides[a.id] ?? a.defaultKey;
-      const badge = formatKeybindingBadge(curKey).toLowerCase();
-      const labelStr = formatKeybindingLabel(curKey).toLowerCase();
+      const rawOverride = settingsKeybindingOverrides[a.id];
+      const curKey = rawOverride === UNBOUND_KEY ? "" : (rawOverride ?? a.defaultKey);
+      const badge = curKey ? formatKeybindingBadge(curKey).toLowerCase() : "disabled";
+      const labelStr = curKey ? formatKeybindingLabel(curKey).toLowerCase() : "disabled";
       return (
         a.label.toLowerCase().includes(query) ||
         a.description.toLowerCase().includes(query) ||
@@ -863,7 +870,7 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
         <th scope="col">Action</th>
         <th scope="col" style="width: 130px;">Category</th>
         <th scope="col" style="width: 260px;">Shortcut</th>
-        <th scope="col" style="width: 72px;">Reset</th>
+        <th scope="col" style="width: 96px;">Actions</th>
       </tr>
     `;
     table.append(thead);
@@ -880,12 +887,15 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
     }
 
     for (const action of items) {
-      const currentKey = settingsKeybindingOverrides[action.id] ?? action.defaultKey;
-      const isOverridden = Boolean(
-        settingsKeybindingOverrides[action.id] &&
-          normalizeKeybinding(settingsKeybindingOverrides[action.id]) !==
-            normalizeKeybinding(action.defaultKey),
-      );
+      const rawOverride = settingsKeybindingOverrides[action.id];
+      const isDisabled = isUnboundKey(rawOverride);
+      const currentKey = isDisabled ? "" : (rawOverride ?? action.defaultKey);
+      const isOverridden =
+        isDisabled ||
+        Boolean(
+          rawOverride &&
+            normalizeKeybinding(rawOverride) !== normalizeKeybinding(action.defaultKey),
+        );
       const conflicts = conflictsMap.get(action.id) ?? [];
       const isRecording = recordingActionId === action.id;
 
@@ -915,14 +925,18 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
       recordBtn.type = "button";
       recordBtn.className = "kb-record-btn";
       if (isOverridden) recordBtn.classList.add("is-overridden");
+      if (isDisabled && !isRecording) recordBtn.classList.add("is-unbound");
       if (isRecording) {
         recordBtn.classList.add("is-recording");
         recordBtn.setAttribute("data-kb-recording", "true");
         recordBtn.textContent = "Press keys… (Esc)";
+      } else if (isDisabled) {
+        recordBtn.textContent = "Disabled";
+        recordBtn.title = "Shortcut disabled — Click to record a new shortcut";
       } else {
         const badgeText = formatKeybindingBadge(currentKey);
         const humanLabel = formatKeybindingLabel(currentKey);
-        recordBtn.textContent = badgeText || "Unbound";
+        recordBtn.textContent = badgeText || "Disabled";
         recordBtn.title = `${humanLabel} — Click to record a new shortcut`;
       }
       if (conflicts.length > 0 && !isRecording) {
@@ -978,7 +992,24 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
       }
       tdShortcut.append(cellWrap);
 
-      const tdReset = document.createElement("td");
+      const tdActions = document.createElement("td");
+      const actionsGroup = document.createElement("div");
+      actionsGroup.className = "kb-row-actions";
+
+      const disableBtn = document.createElement("button");
+      disableBtn.type = "button";
+      disableBtn.className = "constants-reset-btn kb-disable-btn";
+      disableBtn.textContent = "✕";
+      disableBtn.title = `Disable shortcut for ${action.label}`;
+      disableBtn.setAttribute("aria-label", `Disable shortcut for ${action.label}`);
+      disableBtn.disabled = isDisabled;
+      disableBtn.addEventListener("click", () => {
+        recordingActionId = null;
+        settingsKeybindingOverrides[action.id] = UNBOUND_KEY;
+        applySettingsKeybindingsLive();
+        renderSettingsKeybindingsTable();
+      });
+
       const resetBtn = document.createElement("button");
       resetBtn.type = "button";
       resetBtn.className = "constants-reset-btn";
@@ -991,9 +1022,10 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
         applySettingsKeybindingsLive();
         renderSettingsKeybindingsTable();
       });
-      tdReset.append(resetBtn);
+      actionsGroup.append(disableBtn, resetBtn);
+      tdActions.append(actionsGroup);
 
-      tr.append(tdAction, tdCat, tdShortcut, tdReset);
+      tr.append(tdAction, tdCat, tdShortcut, tdActions);
       tbody.append(tr);
     }
 

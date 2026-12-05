@@ -1599,7 +1599,9 @@ function refreshKeybindingHintsInDom(): void {
   document.querySelectorAll<HTMLElement>("kbd[data-kb]").forEach((kbd) => {
     const actionId = kbd.dataset.kb as KeybindingActionId | undefined;
     if (!actionId) return;
-    kbd.textContent = formatKeybindingBadge(getKeybinding(actionId));
+    const badge = formatKeybindingBadge(getKeybinding(actionId));
+    kbd.textContent = badge;
+    kbd.hidden = !badge;
   });
   document.querySelectorAll<HTMLElement>("[data-kb-title-action]").forEach((el) => {
     const actionId = el.dataset.kbTitleAction as KeybindingActionId | undefined;
@@ -1608,16 +1610,18 @@ function refreshKeybindingHintsInDom(): void {
     const label = formatKeybindingLabel(getKeybinding(actionId));
     if (actionId === "run_cell") {
       const advLabel = formatKeybindingLabel(getKeybinding("run_cell_and_advance"));
-      el.title = `${prefix} (${label} or ${advLabel})`;
+      const parts = [label, advLabel].filter(Boolean);
+      el.title = parts.length > 0 ? `${prefix} (${parts.join(" or ")})` : prefix;
     } else {
-      el.title = `${prefix} (${label})`;
+      el.title = label ? `${prefix} (${label})` : prefix;
     }
   });
   document.querySelectorAll<HTMLElement>("[data-kb-text-action]").forEach((el) => {
     const actionId = el.dataset.kbTextAction as KeybindingActionId | undefined;
     const prefix = el.dataset.kbTextPrefix;
     if (!actionId || !prefix) return;
-    el.textContent = `${prefix} (${formatKeybindingBadge(getKeybinding(actionId))})`;
+    const badge = formatKeybindingBadge(getKeybinding(actionId));
+    el.textContent = badge ? `${prefix} (${badge})` : prefix;
   });
 }
 

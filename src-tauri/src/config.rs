@@ -352,8 +352,13 @@ pub(crate) fn apply_yaml_config_str(yaml_src: &str, base_dir: Option<&Path>, cfg
             }
             _ if full_key.starts_with("keybindings.") => {
                 let action_id = &full_key["keybindings.".len()..];
-                if !action_id.is_empty() && !scalar.is_empty() {
-                    cfg.keybindings.insert(action_id.to_string(), scalar);
+                if !action_id.is_empty() {
+                    let val = if scalar.is_empty() {
+                        "none".to_string()
+                    } else {
+                        scalar
+                    };
+                    cfg.keybindings.insert(action_id.to_string(), val);
                 }
             }
             _ => {}

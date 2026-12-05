@@ -47,6 +47,13 @@ export interface KeybindingActionDef {
 }
 
 export const KEYBINDINGS_STORAGE_KEY = "physpy.keybindings.v1";
+export const UNBOUND_KEY = "none";
+
+export function isUnboundKey(raw: string | null | undefined): boolean {
+  if (raw == null) return false;
+  const t = raw.trim().toLowerCase();
+  return t === "" || t === "none" || t === "unbound" || t === "disabled" || t === "off";
+}
 
 export const KEYBINDING_ACTIONS: readonly KeybindingActionDef[] = [
   // Execution
@@ -552,15 +559,28 @@ export function getKeybindingOverrides(): Record<string, string> {
 
 export function getKeybinding(id: KeybindingActionId): string {
   const override = activeOverrides[id];
+  if (override === UNBOUND_KEY) return "";
   if (override) return override;
   return ACTION_BY_ID.get(id)?.defaultKey ?? "";
+}
+
+export function isKeybindingDisabled(
+  id: KeybindingActionId,
+  overrides: Record<string, string> = activeOverrides,
+): boolean {
+  return overrides[id] === UNBOUND_KEY;
 }
 
 export function setKeybindingOverrides(overrides: Record<string, string>): void {
   const next: Record<string, string> = {};
   for (const [rawId, rawKey] of Object.entries(overrides ?? {})) {
     if (!isValidActionId(rawId)) continue;
-    const norm = normalizeKeybinding(String(rawKey));
+    const rawStr = String(rawKey);
+    if (isUnboundKey(rawStr)) {
+      next[rawId] = UNBOUND_KEY;
+      continue;
+    }
+    const norm = normalizeKeybinding(rawStr);
     if (!norm) continue;
     const def = ACTION_BY_ID.get(rawId);
     if (def && norm !== normalizeKeybinding(def.defaultKey)) {
@@ -573,8 +593,10 @@ export function setKeybindingOverrides(overrides: Record<string, string>): void 
 
 export function setKeybindingOverride(id: KeybindingActionId, key: string | null): void {
   const next = { ...activeOverrides };
-  if (!key) {
+  if (key === null) {
     delete next[id];
+  } else if (isUnboundKey(key)) {
+    next[id] = UNBOUND_KEY;
   } else {
     const norm = normalizeKeybinding(key);
     const def = ACTION_BY_ID.get(id);
@@ -603,6 +625,7 @@ export function findConflictsForKey(
   candidateKey: string,
   overrides: Record<string, string> = activeOverrides,
 ): KeybindingActionDef[] {
+  if (isUnboundKey(candidateKey)) return [];
   const normCandidate = normalizeKeybinding(candidateKey);
   if (!normCandidate) return [];
   const targetDef = ACTION_BY_ID.get(actionId);
@@ -612,7 +635,9 @@ export function findConflictsForKey(
   for (const other of KEYBINDING_ACTIONS) {
     if (other.id === actionId) continue;
     if (!scopesCanConflict(targetDef.scope, other.scope)) continue;
-    const otherKey = normalizeKeybinding(overrides[other.id] ?? other.defaultKey);
+    const rawOther = overrides[other.id] ?? other.defaultKey;
+    if (isUnboundKey(rawOther)) continue;
+    const otherKey = normalizeKeybinding(rawOther);
     if (otherKey === normCandidate) {
       conflicts.push(other);
     }
@@ -625,7 +650,9 @@ export function findAllKeybindingConflicts(
 ): Map<KeybindingActionId, KeybindingActionDef[]> {
   const result = new Map<KeybindingActionId, KeybindingActionDef[]>();
   for (const action of KEYBINDING_ACTIONS) {
-    const currentKey = normalizeKeybinding(overrides[action.id] ?? action.defaultKey);
+    const rawKey = overrides[action.id] ?? action.defaultKey;
+    if (isUnboundKey(rawKey)) continue;
+    const currentKey = normalizeKeybinding(rawKey);
     const conflicts = findConflictsForKey(action.id, currentKey, overrides);
     if (conflicts.length > 0) {
       result.set(action.id, conflicts);
@@ -643,8 +670,12 @@ export function loadKeybindingsFromStorage(): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(parsed)) {
       if (typeof v === "string" && isValidActionId(k)) {
-        const norm = normalizeKeybinding(v);
-        if (norm) out[k] = norm;
+        if (isUnboundKey(v)) {
+          out[k] = UNBOUND_KEY;
+        } else {
+          const norm = normalizeKeybinding(v);
+          if (norm) out[k] = norm;
+        }
       }
     }
     return out;

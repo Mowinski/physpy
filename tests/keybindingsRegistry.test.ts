@@ -2,6 +2,7 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   KEYBINDING_ACTIONS,
+  UNBOUND_KEY,
   eventToKeybinding,
   findAllKeybindingConflicts,
   findConflictsForKey,
@@ -9,6 +10,7 @@ import {
   formatKeybindingLabel,
   getKeybinding,
   getKeybindingOverrides,
+  isKeybindingDisabled,
   matchesKeybinding,
   normalizeKeybinding,
   resetAllKeybindings,
@@ -112,6 +114,26 @@ describe("keybindingsRegistry", () => {
     // debug scope vs editor scope should not conflict
     const debugVsEditor = findConflictsForKey("debug_step_over", "Mod-Enter", {});
     expect(debugVsEditor.some((c) => c.id === "run_cell")).toBe(false);
+  });
+
+  it("supports disabling/unbinding shortcuts without conflicts", () => {
+    setKeybindingOverride("voice_ptt", UNBOUND_KEY);
+    expect(getKeybinding("voice_ptt")).toBe("");
+    expect(isKeybindingDisabled("voice_ptt")).toBe(true);
+    expect(getKeybindingOverrides()).toEqual({ voice_ptt: UNBOUND_KEY });
+
+    const altSpace = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      altKey: true,
+    });
+    expect(matchesKeybinding(altSpace, getKeybinding("voice_ptt"), true)).toBe(false);
+    expect(findAllKeybindingConflicts({ voice_ptt: UNBOUND_KEY }).size).toBe(0);
+
+    // Resetting restores default
+    setKeybindingOverride("voice_ptt", null);
+    expect(isKeybindingDisabled("voice_ptt")).toBe(false);
+    expect(getKeybinding("voice_ptt")).toBe("Alt-Space");
   });
 
   it("reconfigures CodeMirror keymap compartment dynamically", () => {
