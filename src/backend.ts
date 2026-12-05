@@ -828,3 +828,36 @@ export async function openExternalUrl(url: string): Promise<void> {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 }
+
+export type BackendLogLevel = "error" | "warning" | "info" | "debug";
+
+export async function logMessage(
+  level: BackendLogLevel,
+  source: string,
+  message: string,
+  details?: string,
+): Promise<void> {
+  if (!inTauri) {
+    return;
+  }
+  await invoke<void>("log_message", {
+    level,
+    source,
+    message,
+    details: details ?? null,
+  });
+}
+
+export async function getLogFilePath(): Promise<string | null> {
+  if (!inTauri) {
+    return null;
+  }
+  return invoke<string>("get_log_file_path");
+}
+
+export async function getLogLevel(): Promise<string> {
+  if (!inTauri) {
+    return import.meta.env?.PROD ? "info" : "debug";
+  }
+  return invoke<string>("get_log_level");
+}

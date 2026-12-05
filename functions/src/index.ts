@@ -828,6 +828,17 @@ export const cloudAiAssist = onRequest(
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const mode = body.mode === "proofread" ? "proofread" : "code";
+    const format = body.format === "latex" ? "latex" : "markdown";
+
+    if (mode === "proofread" && profile.plan !== "pro") {
+      res.status(403).json({
+        error: "PRO_PLAN_REQUIRED",
+        message: "AI spelling & style check requires a PhysPy Pro plan.",
+      });
+      return;
+    }
+
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     const cellSource = typeof body.cellSource === "string" ? body.cellSource : "";
     const contextBefore = typeof body.contextBefore === "string" ? body.contextBefore : "";
@@ -837,6 +848,11 @@ export const cloudAiAssist = onRequest(
 
     if (!prompt) {
       res.status(400).json({ error: "INVALID_PROMPT", message: "Prompt is required." });
+      return;
+    }
+
+    if (mode === "proofread" && !cellSource.trim()) {
+      res.status(400).json({ error: "INVALID_INPUT", message: "Text to proofread is required." });
       return;
     }
 
@@ -856,27 +872,51 @@ export const cloudAiAssist = onRequest(
     }
 
     const model = await resolveCloudAiModel(profile);
-    const systemInstruction = [
-      PHYSPY_SYSTEM_PROMPT,
-      extraPrompt ? `User instructions: ${extraPrompt}` : "",
-      'Respond ONLY with a JSON object: {"code": "<updated cell code>", "explanation": "<brief 1-2 sentence explanation>"}.',
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const systemInstruction =
+      mode === "proofread"
+        ? [
+            "You are an expert scientific, academic, and technical proofreader and style editor.",
+            "Correct spelling, grammar, punctuation, typography, and clarity while maintaining a natural scientific/engineering tone in the same language as the input text.",
+            "CRITICAL PRESERVATION RULES:",
+            "- Keep ALL LaTeX math expressions completely unchanged: $...$, $$...$$, \\(...\\), \\[...\\], and math/code environments (e.g. \\begin{equation}...\\end{equation}, \\begin{align}...\\end{align}, \\begin{lstlisting}...\\end{lstlisting}, \\begin{verbatim}...\\end{verbatim}).",
+            "- Keep ALL LaTeX commands, citations, labels, references, and macro arguments completely unchanged: \\cite{...}, \\parencite{...}, \\textcite{...}, \\ref{...}, \\eqref{...}, \\pageref{...}, \\label{...}, \\includegraphics[...]{...}, \\section{...} commands, etc. Only edit natural-language prose.",
+            "- Keep ALL Markdown structural syntax unchanged: headings (#), bullet/numbered lists, blockquotes (>), links/URLs, tables, inline code (`...`), and fenced code blocks (```...```).",
+            "- Do NOT invent new facts, equations, or citations. Make minimal, high-value improvements if the text is already clean.",
+            extraPrompt ? `Additional style instructions: ${extraPrompt}` : "",
+            'Respond ONLY with a JSON object: {"code": "<corrected text>", "explanation": "<brief 1-2 sentence summary of corrections in the input language>"}.',
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : [
+            PHYSPY_SYSTEM_PROMPT,
+            extraPrompt ? `User instructions: ${extraPrompt}` : "",
+            'Respond ONLY with a JSON object: {"code": "<updated cell code>", "explanation": "<brief 1-2 sentence explanation>"}.',
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
     const exportsText = Object.entries(exportsMap)
       .slice(0, 60)
       .map(([k, v]) => `${k} = ${String(v)}`)
       .join("\n");
 
-    const userMessage = [
-      exportsText ? `Exported constants/variables:\n${exportsText}` : "",
-      contextBefore ? `Previous cells context:\n${contextBefore.slice(-12000)}` : "",
-      `Current cell code:\n\`\`\`python\n${cellSource}\n\`\`\``,
-      `User request: ${prompt}`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const userMessage =
+      mode === "proofread"
+        ? [
+            `Document format: ${format}`,
+            `Text to proofread:\n${cellSource}`,
+            prompt !== "proofread" ? `User request: ${prompt}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : [
+            exportsText ? `Exported constants/variables:\n${exportsText}` : "",
+            contextBefore ? `Previous cells context:\n${contextBefore.slice(-12000)}` : "",
+            `Current cell code:\n\`\`\`python\n${cellSource}\n\`\`\``,
+            `User request: ${prompt}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
     try {
       const { text, usage } = await callGeminiApi({

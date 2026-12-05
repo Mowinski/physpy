@@ -436,6 +436,13 @@ pub(crate) fn resolve_hierarchical_config(workspace_dir: Option<String>) -> AppC
 
 #[tauri::command]
 pub(crate) fn load_config(workspace_dir: Option<String>) -> Result<AppConfig, String> {
+    crate::logger::debug(
+        "config",
+        &format!(
+            "Loading config (workspace={})",
+            workspace_dir.as_deref().unwrap_or("<none>")
+        ),
+    );
     let cfg = resolve_hierarchical_config(workspace_dir);
     set_active_constants(cfg.constants.clone());
     Ok(cfg)

@@ -9,6 +9,7 @@ mod ai_local;
 mod config;
 mod fs_commands;
 mod latex_builder;
+mod logger;
 mod python_worker;
 mod venv_manager;
 mod window_menu;
@@ -35,10 +36,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            logger::init_logger();
+            logger::info("app", "Tauri setup starting");
             python_worker::init_transpiler_path(app);
             let menu = window_menu::build_app_menu(app)?;
             app.set_menu(menu)?;
             window_menu::restore_main_window_state(app.handle());
+            logger::debug("app", "Tauri setup completed");
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -46,6 +50,7 @@ pub fn run() {
                 window_menu::capture_and_save_window_state(window, false);
             }
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                logger::info("app", "Main window closing");
                 window_menu::capture_and_save_window_state(window, true);
             }
             _ => {}
@@ -107,7 +112,10 @@ pub fn run() {
             latex_builder::build_latex,
             latex_builder::clean_latex,
             latex_builder::synctex_inverse_search,
-            latex_builder::synctex_forward_search
+            latex_builder::synctex_forward_search,
+            logger::log_message,
+            logger::get_log_file_path,
+            logger::get_log_level
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -573,5 +581,66 @@ SyncTeX result end
         assert!((res.height - 12.4).abs() < 1e-6);
 
         assert!(parse_synctex_view_output("SyncTeX result begin\nSyncTeX result end\n").is_none());
+    }
+
+    #[test]
+    fn test_logger_level_filtering_and_file_output() {
+        use crate::logger::tests_helper::make_test_logger;
+        use crate::logger::LogLevel;
+
+        let tmp = std::env::temp_dir().join(format!("physpy_log_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let prod_log = tmp.join("prod.log");
+
+        // Production level: Info and above (Error, Warning, Info), Debug ignored
+        let prod_logger = make_test_logger(prod_log.clone(), LogLevel::Info, 1024 * 1024);
+        prod_logger.write(LogLevel::Debug, "test", "debug hidden", None).unwrap();
+        prod_logger.write(LogLevel::Info, "test", "info visible", None).unwrap();
+        prod_logger.write(LogLevel::Warning, "test", "warn visible", None).unwrap();
+        prod_logger.write(LogLevel::Error, "test", "err visible", Some("details")).unwrap();
+
+        let prod_contents = std::fs::read_to_string(&prod_log).unwrap();
+        assert!(!prod_contents.contains("debug hidden"));
+        assert!(prod_contents.contains("[INFO ] [test] info visible"));
+        assert!(prod_contents.contains("[WARN ] [test] warn visible"));
+        assert!(prod_contents.contains("[ERROR] [test] err visible | details"));
+
+        // Local/dev level: Debug and above (all 4 levels)
+        let dev_log = tmp.join("dev.log");
+        let dev_logger = make_test_logger(dev_log.clone(), LogLevel::Debug, 1024 * 1024);
+        dev_logger.write(LogLevel::Debug, "test", "debug visible", None).unwrap();
+        dev_logger.write(LogLevel::Info, "test", "info visible", None).unwrap();
+
+        let dev_contents = std::fs::read_to_string(&dev_log).unwrap();
+        assert!(dev_contents.contains("[DEBUG] [test] debug visible"));
+        assert!(dev_contents.contains("[INFO ] [test] info visible"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_logger_rotation_and_timestamp() {
+        use crate::logger::tests_helper::make_test_logger;
+        use crate::logger::{format_utc_timestamp, LogLevel};
+        use std::time::UNIX_EPOCH;
+
+        assert_eq!(format_utc_timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+
+        let tmp = std::env::temp_dir().join(format!("physpy_log_rot_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let log_path = tmp.join("rot.log");
+        let rotated_path = tmp.join("rot.log.1");
+
+        // Tiny max_bytes to force rotation on second write
+        let logger = make_test_logger(log_path.clone(), LogLevel::Debug, 40);
+        logger.write(LogLevel::Info, "rot", "first line that exceeds forty bytes", None).unwrap();
+        logger.write(LogLevel::Info, "rot", "second line after rotation", None).unwrap();
+
+        assert!(rotated_path.exists(), "rotated backup file should exist");
+        let current = std::fs::read_to_string(&log_path).unwrap();
+        assert!(current.contains("second line after rotation"));
+        assert!(!current.contains("first line"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

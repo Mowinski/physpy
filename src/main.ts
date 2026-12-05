@@ -4,6 +4,7 @@ import "katex/dist/katex.min.css";
 import "./styles.css";
 import demo from "../examples/demo.ppy?raw";
 import * as backend from "./backend";
+import { logger } from "./logger";
 import {
   createViewer,
   reconfigureEditorIndent,
@@ -170,6 +171,8 @@ function getLatexEditor(): LatexEditorController {
       onBlur: () => handleEditorBlur(),
       setStatus: (msg) => setStatus(msg),
       onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
+      openContextMenu: (x, y, items) => openContextMenu(x, y, items),
+      getExtraSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
     });
   }
   return latexEditor;
@@ -946,6 +949,7 @@ async function openFile(): Promise<boolean> {
   if (!requireTauri()) return true;
   const file = await backend.openFile();
   if (file) {
+    logger.info("editor", `Opened file: ${file.path}`);
     const existing = tabs.find((t) => t.path === file.path);
     if (existing) {
       switchToTab(existing.id);
@@ -982,7 +986,7 @@ async function formatNotebookCells(): Promise<boolean> {
     }
     return changed;
   } catch (err) {
-    console.warn("formatNotebookCells failed:", err);
+    logger.warn("editor", "formatNotebookCells failed", err);
     return false;
   }
 }
@@ -1035,6 +1039,7 @@ async function saveFile(): Promise<boolean> {
   }
   const path = await backend.saveFile(serialized, currentPath);
   if (path) {
+    logger.info("editor", `Saved file: ${path}`);
     currentPath = path;
     dirty = false;
     const cur = activeTab();
@@ -1467,6 +1472,8 @@ const imagePreviewCtrl = createImagePreviewController({
 const loadImagePreviewTab = imagePreviewCtrl.load;
 
 async function initializeAppStartup() {
+  logger.installGlobalErrorHandlers();
+  logger.info("app", `Frontend startup (minLevel=${logger.getMinLevel()})`);
   const cfg = await applyHierarchicalConfig(null, true);
   if (!backend.inTauri) {
     try {

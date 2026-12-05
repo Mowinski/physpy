@@ -12,10 +12,16 @@ import * as backend from "./backend";
 import { SYMBOLS } from "./editor/symbols";
 import { parseLatexLog, type LatexLogEntry } from "./latexLogParser";
 import {
+  formatProofreadTokenSuffix,
+  renderProofreadDiffElement,
+  requestCloudProofread,
+} from "./proofreadDiff";
+import {
   extractPdfClickCoordinates,
   pathsMatch,
   scrollToAndHighlightSynctexTarget,
 } from "./synctexUtils";
+import type { MenuAction } from "./types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -311,6 +317,8 @@ export interface LatexEditorOptions {
   onBlur?: () => void;
   setStatus: (msg: string) => void;
   onOpenTexLocation?: (texFile: string, line: number, column?: number) => void | Promise<void>;
+  openContextMenu?: (x: number, y: number, items: MenuAction[]) => void;
+  getExtraSystemPrompt?: () => string;
 }
 
 const setSynctexHighlightLine = StateEffect.define<number | null>();
@@ -344,6 +352,7 @@ interface StoredLatexConfig {
   engine: LatexEngine;
   showPdf: boolean;
   wordWrap: boolean;
+  spellcheck?: boolean;
 }
 
 const LATEX_CFG_STORAGE_KEY = "physpy_latex_build_config_v1";
@@ -353,6 +362,7 @@ export class LatexEditorController {
   private readonly opts: LatexEditorOptions;
   private readonly indentCompartment = new Compartment();
   private readonly wrapCompartment = new Compartment();
+  private readonly spellcheckCompartment = new Compartment();
 
   private readonly buildOnSaveCheck: HTMLInputElement;
   private readonly btnConfig: HTMLButtonElement;
@@ -369,12 +379,23 @@ export class LatexEditorController {
   private readonly btnBuild: HTMLButtonElement;
   private readonly btnClean: HTMLButtonElement;
   private readonly btnToggleWrap: HTMLButtonElement;
+  private readonly btnToggleSpellcheck: HTMLButtonElement;
   private readonly btnJumpToPdf: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
+  private readonly btnProofread: HTMLButtonElement;
   private readonly btnSave: HTMLButtonElement;
   private readonly buildBadgeEl: HTMLSpanElement;
+  private readonly proofreadWrap: HTMLDivElement;
+  private readonly proofreadStatusBar: HTMLDivElement;
+  private readonly proofreadProposal: HTMLDivElement;
+  private readonly proofreadExplanation: HTMLSpanElement;
+  private readonly proofreadDiffHost: HTMLDivElement;
+  private readonly btnProofreadAccept: HTMLButtonElement;
+  private readonly btnProofreadReject: HTMLButtonElement;
+  private pendingProofread: { from: number; to: number; text: string } | null = null;
   private wordWrapEnabled = true;
+  private spellcheckEnabled = true;
 
   private readonly editorHost: HTMLDivElement;
   private readonly editorView: EditorView;
@@ -407,6 +428,8 @@ export class LatexEditorController {
     this.root.className = "latex-editor-root";
 
     const savedCfg = this.loadStoredConfig();
+    this.wordWrapEnabled = savedCfg.wordWrap !== false;
+    this.spellcheckEnabled = savedCfg.spellcheck !== false;
 
     const toolbar = document.createElement("div");
     toolbar.className = "csv-toolbar latex-toolbar";
@@ -562,6 +585,12 @@ export class LatexEditorController {
     this.btnToggleWrap.textContent = "↩ Wrap";
     this.btnToggleWrap.title = "Toggle line wrapping so long paragraphs fit inside the editor window";
 
+    this.btnToggleSpellcheck = document.createElement("button");
+    this.btnToggleSpellcheck.type = "button";
+    this.btnToggleSpellcheck.className = `latex-small-btn${this.spellcheckEnabled ? " is-active" : ""}`;
+    this.btnToggleSpellcheck.textContent = "🔤 Spell";
+    this.btnToggleSpellcheck.title = "Włącz/wyłącz sprawdzanie pisowni na żywo (lokalny słownik systemu)";
+
     this.btnTogglePdf = document.createElement("button");
     this.btnTogglePdf.type = "button";
     this.btnTogglePdf.className = `latex-small-btn${savedCfg.showPdf ? " is-active" : ""}`;
@@ -580,6 +609,12 @@ export class LatexEditorController {
     this.btnToggleLog.textContent = "📋 Log";
     this.btnToggleLog.title = "Toggle LaTeX compiler output log";
 
+    this.btnProofread = document.createElement("button");
+    this.btnProofread.type = "button";
+    this.btnProofread.className = "latex-small-btn";
+    this.btnProofread.textContent = "✨ Pisownia i styl";
+    this.btnProofread.title = "Sprawdź pisownię i styl (AI) — plan Pro";
+
     this.btnSave = document.createElement("button");
     this.btnSave.type = "button";
     this.btnSave.textContent = "💾 Save";
@@ -594,11 +629,53 @@ export class LatexEditorController {
       this.buildBadgeEl,
       spacer,
       this.btnToggleWrap,
+      this.btnToggleSpellcheck,
       this.btnJumpToPdf,
       this.btnTogglePdf,
       this.btnToggleLog,
+      this.btnProofread,
       this.btnSave,
     );
+
+    this.proofreadWrap = document.createElement("div");
+    this.proofreadWrap.className = "cell-ai-wrap latex-proofread-wrap";
+    this.proofreadWrap.hidden = true;
+
+    this.proofreadStatusBar = document.createElement("div");
+    this.proofreadStatusBar.className = "cell-ai-status";
+    this.proofreadStatusBar.hidden = true;
+
+    this.proofreadProposal = document.createElement("div");
+    this.proofreadProposal.className = "cell-ai-proposal";
+    this.proofreadProposal.hidden = true;
+
+    const proofreadHeader = document.createElement("div");
+    proofreadHeader.className = "cell-ai-proposal-header";
+
+    this.proofreadExplanation = document.createElement("span");
+    this.proofreadExplanation.className = "cell-ai-explanation";
+
+    const proofreadActions = document.createElement("div");
+    proofreadActions.className = "cell-ai-proposal-actions";
+
+    this.btnProofreadAccept = document.createElement("button");
+    this.btnProofreadAccept.type = "button";
+    this.btnProofreadAccept.className = "cell-btn run";
+    this.btnProofreadAccept.textContent = "✓ Akceptuj";
+
+    this.btnProofreadReject = document.createElement("button");
+    this.btnProofreadReject.type = "button";
+    this.btnProofreadReject.className = "cell-btn";
+    this.btnProofreadReject.textContent = "✕ Odrzuć";
+
+    proofreadActions.append(this.btnProofreadAccept, this.btnProofreadReject);
+    proofreadHeader.append(this.proofreadExplanation, proofreadActions);
+
+    this.proofreadDiffHost = document.createElement("div");
+    this.proofreadDiffHost.className = "proofread-diff-host";
+
+    this.proofreadProposal.append(proofreadHeader, this.proofreadDiffHost);
+    this.proofreadWrap.append(this.proofreadStatusBar, this.proofreadProposal);
 
     const splitWrap = document.createElement("div");
     splitWrap.className = "latex-split-wrap";
@@ -709,7 +786,7 @@ export class LatexEditorController {
     this.logPre.hidden = true;
     this.logDrawer.append(logHeader, this.logTableWrap, this.logPre);
 
-    this.root.append(toolbar, splitWrap, this.logDrawer, this.configDialog);
+    this.root.append(toolbar, this.proofreadWrap, splitWrap, this.logDrawer, this.configDialog);
 
     const extensions: Extension[] = [
       keymap.of([
@@ -750,6 +827,7 @@ export class LatexEditorController {
       keymap.of([indentWithTab]),
       this.indentCompartment.of([indentUnit.of("  "), EditorState.tabSize.of(2)]),
       this.wrapCompartment.of(this.wordWrapEnabled ? [EditorView.lineWrapping] : []),
+      this.spellcheckCompartment.of(this.buildSpellcheckExtension()),
       latexStreamLanguage,
       EditorState.languageData.of(() => [{ autocomplete: latexCompletionSource }]),
       findHighlightField,
@@ -759,6 +837,18 @@ export class LatexEditorController {
         blur: () => {
           this.opts.onBlur?.();
           return false;
+        },
+        contextmenu: (e) => {
+          if (!this.opts.openContextMenu) return false;
+          e.preventDefault();
+          e.stopPropagation();
+          this.opts.openContextMenu(e.clientX, e.clientY, [
+            {
+              label: "✨ Sprawdź pisownię i styl (AI)",
+              run: () => void this.runProofread(),
+            },
+          ]);
+          return true;
         },
       }),
       EditorView.updateListener.of((u) => {
@@ -897,6 +987,15 @@ export class LatexEditorController {
       this.saveStoredConfig();
     });
 
+    this.btnToggleSpellcheck.addEventListener("click", () => {
+      this.spellcheckEnabled = !this.spellcheckEnabled;
+      this.btnToggleSpellcheck.classList.toggle("is-active", this.spellcheckEnabled);
+      this.editorView.dispatch({
+        effects: this.spellcheckCompartment.reconfigure(this.buildSpellcheckExtension()),
+      });
+      this.saveStoredConfig();
+    });
+
     this.btnTogglePdf.addEventListener("click", () => {
       this.pdfPane.hidden = !this.pdfPane.hidden;
       this.btnTogglePdf.classList.toggle("is-active", !this.pdfPane.hidden);
@@ -923,6 +1022,27 @@ export class LatexEditorController {
       this.btnToggleLog.classList.toggle("is-active", !this.logDrawer.hidden);
     });
 
+    this.btnProofread.addEventListener("click", () => {
+      void this.runProofread();
+    });
+
+    this.btnProofreadAccept.addEventListener("click", () => {
+      if (!this.pendingProofread) return;
+      const { from, to, text } = this.pendingProofread;
+      this.editorView.dispatch({
+        changes: { from, to, insert: text },
+      });
+      this.pendingProofread = null;
+      this.proofreadWrap.hidden = true;
+      this.editorView.focus();
+    });
+
+    this.btnProofreadReject.addEventListener("click", () => {
+      this.pendingProofread = null;
+      this.proofreadWrap.hidden = true;
+      this.editorView.focus();
+    });
+
     this.btnSave.addEventListener("click", () => {
       void this.opts.onSave();
     });
@@ -945,6 +1065,7 @@ export class LatexEditorController {
               : "pdflatex",
           showPdf: parsed.showPdf !== false,
           wordWrap: parsed.wordWrap !== false,
+          spellcheck: parsed.spellcheck !== false,
         };
       }
     } catch {
@@ -957,7 +1078,16 @@ export class LatexEditorController {
       engine: "pdflatex",
       showPdf: true,
       wordWrap: true,
+      spellcheck: true,
     };
+  }
+
+  private buildSpellcheckExtension(): Extension {
+    return EditorView.contentAttributes.of(
+      this.spellcheckEnabled
+        ? { spellcheck: "true", autocorrect: "on", autocapitalize: "sentences" }
+        : { spellcheck: "false", autocorrect: "off", autocapitalize: "off" },
+    );
   }
 
   private saveStoredConfig(): void {
@@ -969,6 +1099,7 @@ export class LatexEditorController {
         engine: (this.engineSelect.value as LatexEngine) || "pdflatex",
         showPdf: !this.pdfPane.hidden,
         wordWrap: this.wordWrapEnabled,
+        spellcheck: this.spellcheckEnabled,
       };
       localStorage.setItem(LATEX_CFG_STORAGE_KEY, JSON.stringify(cfg));
     } catch {
@@ -1501,5 +1632,43 @@ export class LatexEditorController {
     }
     table.append(tbody);
     this.logTableWrap.append(table);
+  }
+
+  async runProofread(): Promise<void> {
+    const sel = this.editorView.state.selection.main;
+    const hasSelection = sel.from !== sel.to;
+    const from = hasSelection ? sel.from : 0;
+    const to = hasSelection ? sel.to : this.editorView.state.doc.length;
+    const originalText = this.editorView.state.doc.sliceString(from, to);
+
+    this.proofreadWrap.hidden = false;
+    this.proofreadProposal.hidden = true;
+    this.proofreadStatusBar.hidden = false;
+    this.proofreadStatusBar.className = "cell-ai-status loading";
+    this.proofreadStatusBar.textContent = "Sprawdzanie pisowni i stylu (AI)…";
+    this.btnProofread.disabled = true;
+
+    try {
+      const res = await requestCloudProofread({
+        text: originalText,
+        format: "latex",
+        extraSystemPrompt: this.opts.getExtraSystemPrompt?.(),
+      });
+      this.pendingProofread = { from, to, text: res.code };
+      this.proofreadStatusBar.hidden = true;
+      this.proofreadExplanation.textContent =
+        (res.explanation || "Propozycja korekty językowej i stylistycznej") +
+        formatProofreadTokenSuffix(res);
+      this.proofreadDiffHost.innerHTML = "";
+      this.proofreadDiffHost.append(renderProofreadDiffElement(originalText, res.code));
+      this.btnProofreadAccept.disabled = res.code === originalText;
+      this.proofreadProposal.hidden = false;
+    } catch (err) {
+      this.proofreadStatusBar.hidden = false;
+      this.proofreadStatusBar.className = "cell-ai-status error";
+      this.proofreadStatusBar.textContent = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.btnProofread.disabled = false;
+    }
   }
 }

@@ -654,6 +654,10 @@ pub(crate) async fn create_venv(
         }
         let venv_name = name.unwrap_or_else(|| ".venv".to_string());
         let target_dir = base.join(&venv_name);
+        crate::logger::info(
+            "venv",
+            &format!("Creating virtual environment at {}", target_dir.display()),
+        );
 
         let uv_opt = find_uv_exe();
         let output = if let Some(ref uv) = uv_opt {
