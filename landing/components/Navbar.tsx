@@ -19,18 +19,20 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-slate-800/80 bg-[#070b14]/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
         <Link
           href="/"
-          className="flex items-center gap-2.5 text-slate-100 transition hover:opacity-90"
+          className="flex shrink-0 items-center gap-2.5 text-slate-100 transition hover:opacity-90"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-indigo-500 text-slate-950 shadow-sm shadow-sky-500/25">
             <Atom className="h-5 w-5" />
           </span>
-          <span className="text-lg font-bold tracking-tight">PhysPy</span>
+          <span className="text-lg font-bold tracking-tight whitespace-nowrap">
+            PhysPy
+          </span>
         </Link>
 
-        <nav className="hidden items-center gap-7 text-sm font-medium text-slate-300 md:flex">
+        <nav className="hidden items-center gap-5 whitespace-nowrap text-sm font-medium text-slate-300 lg:flex xl:gap-7">
           <Link href="/#comparison" className="transition hover:text-sky-400">
             {t.nav.comparison}
           </Link>
@@ -50,12 +52,12 @@ export function Navbar() {
           </Link>
         </nav>
 
-        <div className="hidden items-center gap-2.5 md:flex">
+        <div className="hidden shrink-0 items-center gap-2.5 lg:flex">
           <button
             type="button"
             onClick={() => setLocale(locale === "pl" ? "en" : "pl")}
             aria-label="Switch language"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-sky-500/60 hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-sky-500/60 hover:text-white"
           >
             <Globe className="h-3.5 w-3.5 text-sky-400" />
             <span>{locale === "pl" ? "PL" : "EN"}</span>
@@ -71,8 +73,8 @@ export function Navbar() {
                     : "border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-500/60"
                 }`}
               >
-                <User className="h-3.5 w-3.5 text-sky-400" />
-                <span className="max-w-[130px] truncate">
+                <User className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span className="max-w-[96px] truncate xl:max-w-[140px]">
                   {user.email || (isPl ? "Konto" : "Account")}
                 </span>
                 {accountStatus && (
@@ -94,7 +96,7 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => openAuthModal("signin")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-500/60 hover:text-white"
             >
               <LogIn className="h-3.5 w-3.5 text-sky-400" />
               <span>{isPl ? "Zaloguj się" : "Sign in"}</span>
@@ -103,13 +105,13 @@ export function Navbar() {
 
           <Link
             href="/#download"
-            className="rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 shadow-sm shadow-sky-500/25 transition hover:bg-sky-300"
+            className="shrink-0 whitespace-nowrap rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 shadow-sm shadow-sky-500/25 transition hover:bg-sky-300"
           >
             {t.nav.cta}
           </Link>
         </div>
 
-        <div className="flex items-center gap-2 md:hidden">
+        <div className="flex items-center gap-2 lg:hidden">
           <button
             type="button"
             onClick={() => setLocale(locale === "pl" ? "en" : "pl")}
@@ -135,7 +137,7 @@ export function Navbar() {
       </div>
 
       {mobileOpen && (
-        <div className="border-t border-slate-800 bg-[#070b14] px-4 py-4 md:hidden">
+        <div className="border-t border-slate-800 bg-[#070b14] px-4 py-4 lg:hidden">
           <div className="flex flex-col gap-3 text-sm font-medium text-slate-300">
             <Link
               href="/#comparison"
