@@ -5,6 +5,21 @@ import {
   getConstantOverrides,
   setConstantOverrides,
 } from "../editor/symbols";
+import {
+  KEYBINDING_ACTIONS,
+  UNBOUND_KEY,
+  eventToKeybinding,
+  findAllKeybindingConflicts,
+  formatKeybindingBadge,
+  formatKeybindingLabel,
+  getKeybindingOverrides,
+  isUnboundKey,
+  isValidActionId,
+  normalizeKeybinding,
+  saveKeybindingsToStorage,
+  setKeybindingOverrides,
+  type KeybindingActionId,
+} from "../keybindingsRegistry";
 import type { CellState, TabDoc } from "../types";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -97,6 +112,15 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
   const cfgConstantsFilterInput = $<HTMLInputElement>("cfg-constants-filter");
   const cfgConstantsListEl = $<HTMLDivElement>("cfg-constants-list");
   const btnCfgResetAllConstants = $<HTMLButtonElement>("btn-cfg-reset-all-constants");
+  const tabCfgGeneral = $<HTMLButtonElement>("tab-cfg-general");
+  const tabCfgKeybindings = $<HTMLButtonElement>("tab-cfg-keybindings");
+  const settingsPaneGeneral = $<HTMLDivElement>("settings-pane-general");
+  const settingsPaneKeybindings = $<HTMLDivElement>("settings-pane-keybindings");
+  const cfgKbFilterInput = $<HTMLInputElement>("cfg-kb-filter");
+  const cfgKbCategorySelect = $<HTMLSelectElement>("cfg-kb-category");
+  const btnCfgResetAllKb = $<HTMLButtonElement>("btn-cfg-reset-all-kb");
+  const cfgKbConflictsBanner = $<HTMLDivElement>("cfg-kb-conflicts-banner");
+  const cfgKbListEl = $<HTMLDivElement>("cfg-kb-list");
   const cfgRawYamlInput = $<HTMLTextAreaElement>("cfg-raw-yaml");
   const pythonDialog = $<HTMLDialogElement>("python-dialog");
   const pythonListEl = $<HTMLDivElement>("python-list");
@@ -375,6 +399,15 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
       }
       lines.push("");
     }
+    const kbKeys = Object.keys(settingsKeybindingOverrides).sort();
+    if (kbKeys.length > 0) {
+      lines.push("# 9. Keybindings Overrides", "keybindings:");
+      for (const k of kbKeys) {
+        const escaped = settingsKeybindingOverrides[k].replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        lines.push(`  ${k}: "${escaped}"`);
+      }
+      lines.push("");
+    }
     return lines.join("\n");
   }
 
@@ -447,12 +480,17 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
 
   function syncSettingsFormFromYamlText(yamlText: string) {
     let inConstantsSection = false;
+    let inKeybindingsSection = false;
     const parsedConstants: Record<string, number> = {};
+    const parsedKeybindings: Record<string, string> = {};
     for (const rawLine of yamlText.split("\n")) {
       const indent = rawLine.length - rawLine.trimStart().length;
       const line = rawLine.trim();
       if (!line || line.startsWith("#")) continue;
-      if (indent === 0) inConstantsSection = false;
+      if (indent === 0) {
+        inConstantsSection = false;
+        inKeybindingsSection = false;
+      }
       const colonIdx = line.indexOf(":");
       if (colonIdx < 0) continue;
       const key = line.slice(0, colonIdx).trim();
@@ -471,10 +509,25 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
         inConstantsSection = true;
         continue;
       }
+      if (indent === 0 && key === "keybindings" && !val) {
+        inKeybindingsSection = true;
+        continue;
+      }
       if (inConstantsSection && indent > 0) {
         if (key in PHYSICAL_CONSTANTS) {
           const num = parseFiniteConstantValue(val);
           if (num !== null) parsedConstants[key] = num;
+        }
+        continue;
+      }
+      if (inKeybindingsSection && indent > 0) {
+        if (isValidActionId(key)) {
+          if (isUnboundKey(val)) {
+            parsedKeybindings[key] = UNBOUND_KEY;
+          } else {
+            const norm = normalizeKeybinding(val);
+            if (norm) parsedKeybindings[key] = norm;
+          }
         }
         continue;
       }
@@ -568,6 +621,8 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
     deps.updateAiProviderRowsVisibility();
     settingsConstantOverrides = parsedConstants;
     renderSettingsConstantsTable();
+    settingsKeybindingOverrides = parsedKeybindings;
+    renderSettingsKeybindingsTable();
   }
 
   async function loadSettingsScope(scope: "global" | "workspace") {
@@ -613,9 +668,11 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
       cfgAiApiKeyInput.value = scope === "global" ? data.parsed.ai_api_key || "" : "";
       cfgAiSystemPromptInput.value = data.parsed.ai_system_prompt || "";
       settingsConstantOverrides = { ...(data.parsed.constants ?? {}) };
+      settingsKeybindingOverrides = { ...(data.parsed.keybindings ?? {}) };
       cfgRawYamlInput.value = data.raw_yaml;
       syncSettingsFormFromYamlText(data.raw_yaml);
       renderSettingsConstantsTable();
+      renderSettingsKeybindingsTable();
       updateStartupFileRowVisibility();
       updateAutoSaveDelayRowVisibility();
       updateTabSizeRowVisibility();
@@ -755,6 +812,268 @@ export function createSettingsTabController(deps: SettingsTabDeps): SettingsTabC
     cfgRawYamlInput.value = buildYamlFromSettingsForm();
     markSettingsTabDirty(true);
   });
+
+  let settingsKeybindingOverrides: Record<string, string> = getKeybindingOverrides();
+  let recordingActionId: KeybindingActionId | null = null;
+
+  function applySettingsKeybindingsLive() {
+    setKeybindingOverrides(settingsKeybindingOverrides);
+    if (!backend.inTauri) {
+      saveKeybindingsToStorage(getKeybindingOverrides());
+    }
+    cfgRawYamlInput.value = buildYamlFromSettingsForm();
+    markSettingsTabDirty(true);
+  }
+
+  function renderSettingsKeybindingsTable() {
+    if (!cfgKbListEl) return;
+    const query = (cfgKbFilterInput?.value ?? "").trim().toLowerCase();
+    const categoryFilter = cfgKbCategorySelect?.value ?? "all";
+    const conflictsMap = findAllKeybindingConflicts(settingsKeybindingOverrides);
+
+    if (cfgKbConflictsBanner) {
+      if (conflictsMap.size > 0) {
+        const conflictNames = [...conflictsMap.keys()]
+          .map((id) => KEYBINDING_ACTIONS.find((a) => a.id === id)?.label ?? id)
+          .slice(0, 4);
+        const extra = conflictsMap.size > 4 ? ` (+${conflictsMap.size - 4} more)` : "";
+        cfgKbConflictsBanner.textContent = `⚠ Shortcut conflict detected for: ${conflictNames.join(", ")}${extra}. Change one of the conflicting shortcuts or reset to default.`;
+        cfgKbConflictsBanner.hidden = false;
+      } else {
+        cfgKbConflictsBanner.hidden = true;
+        cfgKbConflictsBanner.textContent = "";
+      }
+    }
+
+    const items = KEYBINDING_ACTIONS.filter((a) => {
+      if (categoryFilter !== "all" && a.category !== categoryFilter) return false;
+      if (!query) return true;
+      const rawOverride = settingsKeybindingOverrides[a.id];
+      const curKey = rawOverride === UNBOUND_KEY ? "" : (rawOverride ?? a.defaultKey);
+      const badge = curKey ? formatKeybindingBadge(curKey).toLowerCase() : "disabled";
+      const labelStr = curKey ? formatKeybindingLabel(curKey).toLowerCase() : "disabled";
+      return (
+        a.label.toLowerCase().includes(query) ||
+        a.description.toLowerCase().includes(query) ||
+        a.id.toLowerCase().includes(query) ||
+        curKey.toLowerCase().includes(query) ||
+        badge.includes(query) ||
+        labelStr.includes(query)
+      );
+    });
+
+    const table = document.createElement("table");
+    table.className = "constants-table";
+    const thead = document.createElement("thead");
+    thead.innerHTML = `
+      <tr>
+        <th scope="col">Action</th>
+        <th scope="col" style="width: 130px;">Category</th>
+        <th scope="col" style="width: 260px;">Shortcut</th>
+        <th scope="col" style="width: 96px;">Actions</th>
+      </tr>
+    `;
+    table.append(thead);
+
+    const tbody = document.createElement("tbody");
+    if (items.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "kb-empty-row";
+      td.textContent = "No matching keyboard shortcuts.";
+      tr.append(td);
+      tbody.append(tr);
+    }
+
+    for (const action of items) {
+      const rawOverride = settingsKeybindingOverrides[action.id];
+      const isDisabled = isUnboundKey(rawOverride);
+      const currentKey = isDisabled ? "" : (rawOverride ?? action.defaultKey);
+      const isOverridden =
+        isDisabled ||
+        Boolean(
+          rawOverride &&
+            normalizeKeybinding(rawOverride) !== normalizeKeybinding(action.defaultKey),
+        );
+      const conflicts = conflictsMap.get(action.id) ?? [];
+      const isRecording = recordingActionId === action.id;
+
+      const tr = document.createElement("tr");
+      if (isOverridden) tr.classList.add("is-overridden");
+
+      const tdAction = document.createElement("td");
+      const titleDiv = document.createElement("div");
+      titleDiv.className = "kb-action-title";
+      titleDiv.textContent = action.label;
+      const descDiv = document.createElement("div");
+      descDiv.className = "kb-action-desc";
+      descDiv.textContent = action.description;
+      tdAction.append(titleDiv, descDiv);
+
+      const tdCat = document.createElement("td");
+      const catBadge = document.createElement("span");
+      catBadge.className = "kb-category-badge";
+      catBadge.textContent = action.category;
+      tdCat.append(catBadge);
+
+      const tdShortcut = document.createElement("td");
+      const cellWrap = document.createElement("div");
+      cellWrap.className = "kb-shortcut-cell";
+
+      const recordBtn = document.createElement("button");
+      recordBtn.type = "button";
+      recordBtn.className = "kb-record-btn";
+      if (isOverridden) recordBtn.classList.add("is-overridden");
+      if (isDisabled && !isRecording) recordBtn.classList.add("is-unbound");
+      if (isRecording) {
+        recordBtn.classList.add("is-recording");
+        recordBtn.setAttribute("data-kb-recording", "true");
+        recordBtn.textContent = "Press keys… (Esc)";
+      } else if (isDisabled) {
+        recordBtn.textContent = "Disabled";
+        recordBtn.title = "Shortcut disabled — Click to record a new shortcut";
+      } else {
+        const badgeText = formatKeybindingBadge(currentKey);
+        const humanLabel = formatKeybindingLabel(currentKey);
+        recordBtn.textContent = badgeText || "Disabled";
+        recordBtn.title = `${humanLabel} — Click to record a new shortcut`;
+      }
+      if (conflicts.length > 0 && !isRecording) {
+        recordBtn.classList.add("has-conflict");
+      }
+      recordBtn.setAttribute("aria-label", `Change shortcut for ${action.label}`);
+
+      recordBtn.addEventListener("click", () => {
+        recordingActionId = action.id;
+        renderSettingsKeybindingsTable();
+        const activeBtn = cfgKbListEl.querySelector<HTMLButtonElement>('[data-kb-recording="true"]');
+        activeBtn?.focus();
+      });
+
+      recordBtn.addEventListener("keydown", (e) => {
+        if (recordingActionId !== action.id) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          recordingActionId = null;
+          renderSettingsKeybindingsTable();
+          return;
+        }
+
+        const recorded = eventToKeybinding(e);
+        if (!recorded) return;
+
+        recordingActionId = null;
+        if (normalizeKeybinding(recorded) === normalizeKeybinding(action.defaultKey)) {
+          delete settingsKeybindingOverrides[action.id];
+        } else {
+          settingsKeybindingOverrides[action.id] = recorded;
+        }
+        applySettingsKeybindingsLive();
+        renderSettingsKeybindingsTable();
+      });
+
+      recordBtn.addEventListener("blur", () => {
+        if (recordingActionId === action.id) {
+          recordingActionId = null;
+          renderSettingsKeybindingsTable();
+        }
+      });
+
+      cellWrap.append(recordBtn);
+
+      if (conflicts.length > 0) {
+        const warn = document.createElement("span");
+        warn.className = "kb-conflict-badge";
+        warn.textContent = `Conflicts with: ${conflicts.map((c) => c.label).join(", ")}`;
+        cellWrap.append(warn);
+      }
+      tdShortcut.append(cellWrap);
+
+      const tdActions = document.createElement("td");
+      const actionsGroup = document.createElement("div");
+      actionsGroup.className = "kb-row-actions";
+
+      const disableBtn = document.createElement("button");
+      disableBtn.type = "button";
+      disableBtn.className = "constants-reset-btn kb-disable-btn";
+      disableBtn.textContent = "✕";
+      disableBtn.title = `Disable shortcut for ${action.label}`;
+      disableBtn.setAttribute("aria-label", `Disable shortcut for ${action.label}`);
+      disableBtn.disabled = isDisabled;
+      disableBtn.addEventListener("click", () => {
+        recordingActionId = null;
+        settingsKeybindingOverrides[action.id] = UNBOUND_KEY;
+        applySettingsKeybindingsLive();
+        renderSettingsKeybindingsTable();
+      });
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "constants-reset-btn";
+      resetBtn.textContent = "↺";
+      resetBtn.title = `Reset ${action.label} to ${formatKeybindingLabel(action.defaultKey)}`;
+      resetBtn.setAttribute("aria-label", `Reset shortcut for ${action.label} to default`);
+      resetBtn.disabled = !isOverridden;
+      resetBtn.addEventListener("click", () => {
+        delete settingsKeybindingOverrides[action.id];
+        applySettingsKeybindingsLive();
+        renderSettingsKeybindingsTable();
+      });
+      actionsGroup.append(disableBtn, resetBtn);
+      tdActions.append(actionsGroup);
+
+      tr.append(tdAction, tdCat, tdShortcut, tdActions);
+      tbody.append(tr);
+    }
+
+    table.append(tbody);
+    cfgKbListEl.innerHTML = "";
+    cfgKbListEl.append(table);
+  }
+
+  function switchSettingsSectionTab(section: "general" | "keybindings", focusTab = false) {
+    const isGeneral = section === "general";
+    tabCfgGeneral.classList.toggle("active", isGeneral);
+    tabCfgGeneral.setAttribute("aria-selected", String(isGeneral));
+    tabCfgGeneral.tabIndex = isGeneral ? 0 : -1;
+    tabCfgKeybindings.classList.toggle("active", !isGeneral);
+    tabCfgKeybindings.setAttribute("aria-selected", String(!isGeneral));
+    tabCfgKeybindings.tabIndex = !isGeneral ? 0 : -1;
+    settingsPaneGeneral.hidden = !isGeneral;
+    settingsPaneKeybindings.hidden = isGeneral;
+    if (!isGeneral) {
+      renderSettingsKeybindingsTable();
+    }
+    if (focusTab) {
+      (isGeneral ? tabCfgGeneral : tabCfgKeybindings).focus();
+    }
+  }
+
+  tabCfgGeneral?.addEventListener("click", () => switchSettingsSectionTab("general"));
+  tabCfgKeybindings?.addEventListener("click", () => switchSettingsSectionTab("keybindings"));
+  [tabCfgGeneral, tabCfgKeybindings].forEach((tabEl) => {
+    tabEl?.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const next = tabEl === tabCfgGeneral ? "keybindings" : "general";
+        switchSettingsSectionTab(next, true);
+      }
+    });
+  });
+
+  cfgKbFilterInput?.addEventListener("input", () => renderSettingsKeybindingsTable());
+  cfgKbCategorySelect?.addEventListener("change", () => renderSettingsKeybindingsTable());
+  btnCfgResetAllKb?.addEventListener("click", () => {
+    settingsKeybindingOverrides = {};
+    recordingActionId = null;
+    applySettingsKeybindingsLive();
+    renderSettingsKeybindingsTable();
+  });
+
+  renderSettingsKeybindingsTable();
 
   $("btn-cfg-browse-python").addEventListener("click", async () => {
     if (!deps.requireTauri()) return;

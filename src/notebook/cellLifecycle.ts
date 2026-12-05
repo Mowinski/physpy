@@ -7,6 +7,11 @@ import {
 } from "../editor/setup";
 import { callCloudAiAssist } from "../firebaseCloud";
 import {
+  formatKeybindingBadge,
+  formatKeybindingLabel,
+  getKeybinding,
+} from "../keybindingsRegistry";
+import {
   formatProofreadTokenSuffix,
   renderProofreadDiffElement,
   requestCloudProofread,
@@ -558,8 +563,10 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.btnProofread.hidden = true;
       cell.btnDebug.hidden = false;
       cell.aiWrap.hidden = !cell.aiOpen;
-      cell.btnRun.innerHTML = "▶ Run <kbd>⌘↵</kbd>";
-      cell.btnRun.title = "Run this code cell (Cmd+Enter or Shift+Enter)";
+      cell.btnRun.innerHTML = `▶ Run <kbd data-kb="run_cell">${formatKeybindingBadge(getKeybinding("run_cell"))}</kbd>`;
+      cell.btnRun.dataset.kbTitleAction = "run_cell";
+      cell.btnRun.dataset.kbTitlePrefix = "Run this code cell";
+      cell.btnRun.title = `Run this code cell (${formatKeybindingLabel(getKeybinding("run_cell"))} or ${formatKeybindingLabel(getKeybinding("run_cell_and_advance"))})`;
     } else if (cell.kind === "markdown") {
       cell.depsWrap.hidden = true;
       cell.mediaWrap.hidden = true;
@@ -572,10 +579,14 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.editorHost.hidden = !cell.mdEditing;
       cell.mdPreviewEl.hidden = cell.mdEditing;
       if (cell.mdEditing) {
-        cell.btnRun.innerHTML = "✓ Render <kbd>⌘↵</kbd>";
-        cell.btnRun.title = "Render Markdown + LaTeX (Cmd+Enter or Shift+Enter)";
+        cell.btnRun.innerHTML = `✓ Render <kbd data-kb="run_cell">${formatKeybindingBadge(getKeybinding("run_cell"))}</kbd>`;
+        cell.btnRun.dataset.kbTitleAction = "run_cell";
+        cell.btnRun.dataset.kbTitlePrefix = "Render Markdown + LaTeX";
+        cell.btnRun.title = `Render Markdown + LaTeX (${formatKeybindingLabel(getKeybinding("run_cell"))} or ${formatKeybindingLabel(getKeybinding("run_cell_and_advance"))})`;
       } else {
         cell.btnRun.innerHTML = "✎ Edit";
+        delete cell.btnRun.dataset.kbTitleAction;
+        delete cell.btnRun.dataset.kbTitlePrefix;
         cell.btnRun.title = "Edit Markdown + LaTeX source (or double-click preview)";
       }
     } else if (cell.kind === "deps") {
@@ -589,8 +600,10 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.aiWrap.hidden = true;
       cell.depsWrap.hidden = false;
       cell.depsVenvBadge.textContent = cell.venvPath || ".venv";
-      cell.btnRun.innerHTML = "⚡ Install <kbd>⌘↵</kbd>";
-      cell.btnRun.title = "Install packages into virtual environment (Cmd+Enter)";
+      cell.btnRun.innerHTML = `⚡ Install <kbd data-kb="run_cell">${formatKeybindingBadge(getKeybinding("run_cell"))}</kbd>`;
+      cell.btnRun.dataset.kbTitleAction = "run_cell";
+      cell.btnRun.dataset.kbTitlePrefix = "Install packages into virtual environment";
+      cell.btnRun.title = `Install packages into virtual environment (${formatKeybindingLabel(getKeybinding("run_cell"))})`;
       cell.badgeEl.textContent = "Pkg";
     } else {
       cell.depsWrap.hidden = true;
@@ -671,8 +684,10 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     const btnAi = document.createElement("button");
     btnAi.type = "button";
     btnAi.className = "cell-btn ai";
-    btnAi.innerHTML = "✨ AI <kbd>⌘K</kbd>";
-    btnAi.title = "Ask Gemini AI to edit or generate code for this cell (Cmd+K)";
+    btnAi.innerHTML = `✨ AI <kbd data-kb="cell_ai_assist">${formatKeybindingBadge(getKeybinding("cell_ai_assist"))}</kbd>`;
+    btnAi.dataset.kbTitleAction = "cell_ai_assist";
+    btnAi.dataset.kbTitlePrefix = "Ask Gemini AI to edit or generate code for this cell";
+    btnAi.title = `Ask Gemini AI to edit or generate code for this cell (${formatKeybindingLabel(getKeybinding("cell_ai_assist"))})`;
 
     const btnProofread = document.createElement("button");
     btnProofread.type = "button";
@@ -684,14 +699,16 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     const btnRun = document.createElement("button");
     btnRun.type = "button";
     btnRun.className = "cell-btn run";
-    btnRun.innerHTML = "▶ Run <kbd>⌘↵</kbd>";
-    btnRun.title = "Run this cell (Cmd+Enter or Shift+Enter)";
+    btnRun.innerHTML = `▶ Run <kbd data-kb="run_cell">${formatKeybindingBadge(getKeybinding("run_cell"))}</kbd>`;
+    btnRun.dataset.kbTitleAction = "run_cell";
+    btnRun.dataset.kbTitlePrefix = "Run this cell";
+    btnRun.title = `Run this cell (${formatKeybindingLabel(getKeybinding("run_cell"))} or ${formatKeybindingLabel(getKeybinding("run_cell_and_advance"))})`;
 
     const btnDebug = document.createElement("button");
     btnDebug.type = "button";
     btnDebug.className = "cell-btn debug";
     btnDebug.innerHTML = "🐞 Debug";
-    btnDebug.title = "Step-by-step debugger (F10/F11)";
+    btnDebug.title = `Step-by-step debugger (${formatKeybindingLabel(getKeybinding("debug_step_over"))}/${formatKeybindingLabel(getKeybinding("debug_step_into"))})`;
     btnDebug.addEventListener("click", () => {
       void deps.startCellDebugging(state);
     });
@@ -1095,39 +1112,39 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       parent: editorHost,
       doc: initial.kind === "media" ? "" : initial.source,
       keys: [
-        { key: "Mod-Enter", run: () => (void deps.runSingleCell(state, false), true) },
-        { key: "Shift-Enter", run: () => (void deps.runSingleCell(state, true), true) },
-        { key: "Mod-Shift-Enter", run: () => (void deps.runAllCells(), true) },
+        { actionId: "run_cell", run: () => (void deps.runSingleCell(state, false), true) },
+        { actionId: "run_cell_and_advance", run: () => (void deps.runSingleCell(state, true), true) },
+        { actionId: "run_all_cells", run: () => (void deps.runAllCells(), true) },
         {
-          key: "Mod-k",
+          actionId: "cell_ai_assist",
           run: () => {
             if (state.kind !== "code") return false;
             openAiPanel();
             return true;
           },
         },
-        { key: "F10", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_over"), true) : false) },
-        { key: "F11", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_into"), true) : false) },
-        { key: "Shift-F11", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_out"), true) : false) },
-        { key: "F5", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("continue"), true) : false) },
-        { key: "Mod-s", run: () => (void deps.saveFile(), true) },
-        { key: "Mod-o", run: () => (void deps.openFile(), true) },
-        { key: "Mod-Shift-o", run: () => (void deps.changeRootFolder(), true) },
-        { key: "Mod-n", run: () => (deps.createNewTab(), true) },
-        { key: "Mod-w", run: () => (deps.closeTab(deps.getActiveTabId()), true) },
-        { key: "Mod-b", run: () => deps.toggleSidebar() },
-        { key: "Mod-j", run: () => deps.toggleVariablesDrawer() },
-        { key: "Mod-Shift-j", run: () => deps.toggleWarningsDrawer() },
-        { key: "Mod-Shift-m", run: () => (deps.openMatrixDialog(), true) },
-        { key: "Mod-Shift-e", run: () => (deps.openExportHtmlDialog(), true) },
-        { key: "Mod-Shift-d", run: () => (void deps.startCellDebugging(state), true) },
-        { key: "Mod-Shift-k", run: () => deps.toggleAiChatPane() },
-        { key: "Mod-p", run: () => deps.togglePython() },
-        { key: "Mod-f", run: () => (deps.openGlobalFindBar(false, state), true) },
-        { key: "Mod-Shift-f", run: () => (deps.openGlobalFindBar(true, state), true) },
+        { actionId: "debug_step_over", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_over"), true) : false) },
+        { actionId: "debug_step_into", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_into"), true) : false) },
+        { actionId: "debug_step_out", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("step_out"), true) : false) },
+        { actionId: "debug_continue", run: () => (deps.getActiveDebugSession() ? (void deps.handleDebugAction("continue"), true) : false) },
+        { actionId: "save_file", run: () => (void deps.saveFile(), true) },
+        { actionId: "open_file", run: () => (void deps.openFile(), true) },
+        { actionId: "open_folder", run: () => (void deps.changeRootFolder(), true) },
+        { actionId: "new_file", run: () => (deps.createNewTab(), true) },
+        { actionId: "close_tab", run: () => (deps.closeTab(deps.getActiveTabId()), true) },
+        { actionId: "toggle_sidebar", run: () => deps.toggleSidebar() },
+        { actionId: "toggle_variables", run: () => deps.toggleVariablesDrawer() },
+        { actionId: "toggle_warnings", run: () => deps.toggleWarningsDrawer() },
+        { actionId: "open_matrix_builder", run: () => (deps.openMatrixDialog(), true) },
+        { actionId: "export_html", run: () => (deps.openExportHtmlDialog(), true) },
+        { actionId: "debug_cell", run: () => (void deps.startCellDebugging(state), true) },
+        { actionId: "toggle_ai_chat", run: () => deps.toggleAiChatPane() },
+        { actionId: "toggle_python_preview", run: () => deps.togglePython() },
+        { actionId: "find", run: () => (deps.openGlobalFindBar(false, state), true) },
+        { actionId: "find_and_replace", run: () => (deps.openGlobalFindBar(true, state), true) },
         { key: "Mod-Alt-f", run: () => (deps.openGlobalFindBar(true, state), true) },
-        { key: "Mod-Alt-[", run: () => (setCellCollapseMode(state, nextCellCollapseMode(state)), true) },
-        { key: "Mod-Alt-]", run: () => (setCellCollapseMode(state, "expanded"), true) },
+        { actionId: "collapse_cell", run: () => (setCellCollapseMode(state, nextCellCollapseMode(state)), true) },
+        { actionId: "expand_cell", run: () => (setCellCollapseMode(state, "expanded"), true) },
       ],
       onChange: () => {
         deps.markCellAndBelowStale(state);
@@ -1779,7 +1796,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
                 : state.kind === "deps"
                   ? "⚡ Install Packages"
                   : "▶ Run Cell",
-          shortcut: state.kind === "media" ? undefined : "⌘↵",
+          shortcut: state.kind === "media" ? undefined : formatKeybindingBadge(getKeybinding("run_cell")),
           run: () => void deps.runSingleCell(state, false),
         },
         ...(state.kind === "markdown"
@@ -1792,11 +1809,11 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
           : []),
         {
           label: "🐞 Debug Cell",
-          shortcut: "⇧⌘D",
+          shortcut: formatKeybindingBadge(getKeybinding("debug_cell")),
           disabled: state.kind !== "code",
           run: () => void deps.startCellDebugging(state),
         },
-        { label: "▶▶ Run All Cells", shortcut: "⇧⌘↵", run: () => void deps.runAllCells() },
+        { label: "▶▶ Run All Cells", shortcut: formatKeybindingBadge(getKeybinding("run_all_cells")), run: () => void deps.runAllCells() },
         {
           label: "⬆ Run All Above",
           disabled: idx <= 0,

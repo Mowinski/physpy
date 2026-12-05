@@ -5,6 +5,7 @@ import type { PdfViewerController } from "../pdfViewer";
 import type { CellCollapseMode, CellState, MenuAction, NotebookOutputsFile, TabDoc, TabKind } from "../types";
 import type { WorkspaceRoot } from "../workspaceRoots";
 import type { SettingsTabController } from "./settingsTab";
+import { formatKeybindingBadge, getKeybinding } from "../keybindingsRegistry";
 
 export interface TabsManagerDeps {
   getTabs: () => TabDoc[];
@@ -191,7 +192,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
         e.stopPropagation();
         const idx = deps.getTabs().indexOf(tab);
         deps.openContextMenu(e.clientX, e.clientY, [
-          { label: "Close", shortcut: "⌘W", run: () => closeTab(tab.id) },
+          { label: "Close", shortcut: formatKeybindingBadge(getKeybinding("close_tab")), run: () => closeTab(tab.id) },
           {
             label: "Close Others",
             disabled: deps.getTabs().length <= 1,
@@ -209,7 +210,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
           { separator: true },
           {
             label: "Save",
-            shortcut: "⌘S",
+            shortcut: formatKeybindingBadge(getKeybinding("save_file")),
             run: async () => {
               if (tab.id !== deps.getActiveTabId()) switchToTab(tab.id);
               await deps.saveFile();

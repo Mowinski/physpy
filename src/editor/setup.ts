@@ -18,6 +18,7 @@ import {
 import { debugLineField, setDebugLine } from "./debuggerExtension";
 import { clearFindHighlights, findHighlightField, setFindHighlights } from "./findHighlight";
 import { physpyIndentService } from "./pythonIndent";
+import { getKeybinding, type KeybindingActionId } from "../keybindingsRegistry";
 
 export {
   clearFindHighlights,
@@ -29,8 +30,35 @@ export {
 
 const indentConfigCompartment = new Compartment();
 const codeModeCompartment = new Compartment();
+const keymapCompartment = new Compartment();
+const viewKeySpecs = new WeakMap<EditorView, EditorKeySpec[]>();
 let defaultUseTabs = false;
 let defaultTabSize = 4;
+
+export interface EditorKeySpec {
+  key?: string;
+  actionId?: KeybindingActionId;
+  run: () => boolean;
+}
+
+function buildKeymapExtension(specs: EditorKeySpec[]): Extension {
+  const bindings = specs
+    .map((k) => ({
+      key: k.actionId ? getKeybinding(k.actionId) : (k.key ?? ""),
+      run: k.run,
+      preventDefault: true,
+    }))
+    .filter((b) => Boolean(b.key));
+  return keymap.of(bindings);
+}
+
+export function reconfigureEditorKeybindings(view: EditorView): void {
+  const specs = viewKeySpecs.get(view);
+  if (!specs) return;
+  view.dispatch({
+    effects: keymapCompartment.reconfigure(buildKeymapExtension(specs)),
+  });
+}
 
 function buildCodeModeExtensions(isCode: boolean): Extension[] {
   if (!isCode) {
@@ -85,7 +113,7 @@ export interface EditorOptions {
   doc: string;
   onChange?: (doc: string) => void;
   onBlur?: () => void;
-  keys?: { key: string; run: () => boolean }[];
+  keys?: EditorKeySpec[];
   pythonAssist?: PythonAssistProvider;
   codeIntelligence?: CodeIntelligenceProvider;
   isCode?: boolean;
@@ -102,7 +130,7 @@ export function createEditor({
   isCode = true,
 }: EditorOptions): EditorView {
   const extensions: Extension[] = [
-    keymap.of(keys.map((k) => ({ key: k.key, run: k.run, preventDefault: true }))),
+    keymapCompartment.of(buildKeymapExtension(keys)),
     basicSetup,
     tooltips({
       position: "fixed",
@@ -126,13 +154,15 @@ export function createEditor({
       if (u.docChanged) onChange?.(u.state.doc.toString());
     }),
   ];
-  return new EditorView({ parent, state: EditorState.create({ doc, extensions }) });
+  const view = new EditorView({ parent, state: EditorState.create({ doc, extensions }) });
+  viewKeySpecs.set(view, keys);
+  return view;
 }
 
 /** Editable plain-text editor (e.g. for raw CSV/text view). */
 export function createPlainTextEditor({ parent, doc, onChange, onBlur, keys = [] }: EditorOptions): EditorView {
   const extensions: Extension[] = [
-    keymap.of(keys.map((k) => ({ key: k.key, run: k.run, preventDefault: true }))),
+    keymapCompartment.of(buildKeymapExtension(keys)),
     basicSetup,
     tooltips({
       position: "fixed",
@@ -152,7 +182,9 @@ export function createPlainTextEditor({ parent, doc, onChange, onBlur, keys = []
       if (u.docChanged) onChange?.(u.state.doc.toString());
     }),
   ];
-  return new EditorView({ parent, state: EditorState.create({ doc, extensions }) });
+  const view = new EditorView({ parent, state: EditorState.create({ doc, extensions }) });
+  viewKeySpecs.set(view, keys);
+  return view;
 }
 
 /** Read-only viewer for the generated Python. */

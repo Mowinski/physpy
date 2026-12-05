@@ -154,6 +154,7 @@ mod tests {
             ai_api_key: String::new(),
             ai_system_prompt: String::new(),
             constants: HashMap::new(),
+            keybindings: HashMap::new(),
             resolved_startup_dir: "/tmp".to_string(),
             global_config_path: "/tmp/config.yaml".to_string(),
             workspace_config_path: None,

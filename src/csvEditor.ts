@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { createPlainTextEditor, setDoc } from "./editor/setup";
+import { formatKeybindingBadge, formatKeybindingLabel, getKeybinding } from "./keybindingsRegistry";
 import {
   type CsvDelimiter,
   detectCsvDelimiter,
@@ -153,8 +154,10 @@ export class CsvEditorController {
     this.btnSave = document.createElement("button");
     this.btnSave.type = "button";
     this.btnSave.className = "csv-btn primary";
-    this.btnSave.innerHTML = "💾 Save <kbd>⌘S</kbd>";
-    this.btnSave.title = "Save CSV file (Cmd+S)";
+    this.btnSave.innerHTML = `💾 Save <kbd data-kb="save_file">${formatKeybindingBadge(getKeybinding("save_file"))}</kbd>`;
+    this.btnSave.dataset.kbTitleAction = "save_file";
+    this.btnSave.dataset.kbTitlePrefix = "Save CSV file";
+    this.btnSave.title = `Save CSV file (${formatKeybindingLabel(getKeybinding("save_file"))})`;
 
     toolbar.append(
       modeGroup,
