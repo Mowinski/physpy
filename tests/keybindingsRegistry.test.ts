@@ -48,7 +48,7 @@ describe("keybindingsRegistry", () => {
     });
     expect(eventToKeybinding(macEvent, true)).toBe("Mod-Shift-k");
     expect(matchesKeybinding(macEvent, "Mod-Shift-k", true)).toBe(true);
-    expect(matchesKeybinding(macEvent, "Mod-Shift-k", false)).toBe(false);
+    expect(matchesKeybinding(macEvent, "Mod-Shift-k", false)).toBe(true);
 
     const winEvent = new KeyboardEvent("keydown", {
       key: "k",

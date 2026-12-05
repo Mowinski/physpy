@@ -451,7 +451,13 @@ export function matchesKeybinding(
   const normalizedTarget = normalizeKeybinding(binding);
   if (!normalizedTarget) return false;
   const eventStr = eventToKeybinding(e, mac);
-  return eventStr === normalizedTarget;
+  if (eventStr === normalizedTarget) return true;
+  // On non-Mac platforms, also accept metaKey for Mod-* bindings (e.g. synthetic Cmd events)
+  if (!mac && e.metaKey && !e.ctrlKey && normalizedTarget.startsWith("Mod-")) {
+    const asMod = eventToKeybinding(e, true);
+    if (asMod === normalizedTarget) return true;
+  }
+  return false;
 }
 
 function splitCanonical(binding: string): { mods: string[]; key: string } {
