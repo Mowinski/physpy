@@ -27,6 +27,7 @@
   ],
   "hosting": {
     "public": "firebase-hosting",
+    "cleanUrls": true,
     "ignore": [
       "firebase.json",
       "**/.*",
