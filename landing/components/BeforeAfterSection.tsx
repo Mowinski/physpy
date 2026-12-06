@@ -1,13 +1,30 @@
 "use client";
 
+import Image from "next/image";
 import { useState } from "react";
-import { ArrowRight, Code2, Sparkles } from "lucide-react";
+import { Code2, Sparkles } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+
+const COMPARE_IMAGES: Record<string, { src: string; alt: string }> = {
+  units: {
+    src: "/images/compare-units.png",
+    alt: "PhysPy — Live KaTeX & pint units",
+  },
+  uncertainty: {
+    src: "/images/compare-uncertainty.png",
+    alt: "PhysPy — Pomiar uncertainty propagation",
+  },
+  matrix: {
+    src: "/images/compare-matrix.png",
+    alt: "PhysPy — Live 2D matrix rendering",
+  },
+};
 
 export function BeforeAfterSection() {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState(0);
   const current = t.comparison.tabs[activeTab] ?? t.comparison.tabs[0];
+  const currentImg = COMPARE_IMAGES[current.id] ?? COMPARE_IMAGES.units;
 
   return (
     <section
@@ -69,7 +86,7 @@ export function BeforeAfterSection() {
             </pre>
           </div>
 
-          {/* AFTER: Live Rendered */}
+          {/* AFTER: Real Screenshot from PhysPy */}
           <div className="flex flex-col overflow-hidden rounded-2xl border border-sky-500/30 bg-[#0b1120] shadow-lg shadow-sky-950/20">
             <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
@@ -81,152 +98,14 @@ export function BeforeAfterSection() {
               </span>
             </div>
 
-            <div className="flex-1 p-5 font-mono text-xs sm:text-sm leading-7">
-              {current.id === "units" && (
-                <div className="space-y-2">
-                  <div>
-                    <span className="text-indigo-400">export</span>{" "}
-                    <span className="font-semibold text-amber-400">const</span>{" "}
-                    <span className="font-serif italic text-base text-sky-300">
-                      ρ₀
-                    </span>{" "}
-                    = <span className="text-emerald-300">1000.0</span>{" "}
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs text-sky-300">
-                      kg/m³
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-indigo-400">export</span>{" "}
-                    <span className="font-semibold text-amber-400">const</span>{" "}
-                    <span className="font-serif italic text-base text-slate-200">
-                      g
-                    </span>{" "}
-                    ={" "}
-                    <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-300">
-                      9.80665 m/s²
-                    </span>
-                  </div>
-                  <div>
-                    <span className="font-serif italic text-base text-slate-200">
-                      h
-                    </span>{" "}
-                    = <span className="text-emerald-300">12.5</span>{" "}
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs text-sky-300">
-                      m
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-serif italic text-base text-slate-200">
-                      p
-                    </span>{" "}
-                    = (
-                    <span className="font-serif italic text-base text-sky-300">
-                      ρ₀
-                    </span>
-                    ·
-                    <span className="font-serif italic text-base text-amber-300">
-                      g
-                    </span>
-                    ·
-                    <span className="font-serif italic text-base text-slate-200">
-                      h
-                    </span>
-                    ) <ArrowRight className="inline h-3.5 w-3.5 text-sky-400" />{" "}
-                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-xs text-indigo-300">
-                      kPa
-                    </span>
-                  </div>
-                  <div className="mt-3 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-sky-300">
-                    ⇒ p = 122.58 kPa
-                  </div>
-                </div>
-              )}
-
-              {current.id === "uncertainty" && (
-                <div className="space-y-2">
-                  <div>
-                    <span className="font-serif italic text-base text-slate-200">
-                      d
-                    </span>{" "}
-                    = <span className="text-amber-300">Pomiar</span>(9.885{" "}
-                    <span className="text-sky-300">[mm]</span>, 0.033{" "}
-                    <span className="text-sky-300">[mm]</span>)
-                  </div>
-                  <div>
-                    <span className="font-serif italic text-base text-slate-200">
-                      l
-                    </span>{" "}
-                    = <span className="text-amber-300">Pomiar</span>(120.4{" "}
-                    <span className="text-sky-300">[mm]</span>, 0.2{" "}
-                    <span className="text-sky-300">[mm]</span>)
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-serif italic text-base text-slate-200">
-                      V
-                    </span>{" "}
-                    = (
-                    <span className="font-serif italic text-base text-sky-300">
-                      π
-                    </span>{" "}
-                    · (<span className="font-serif italic">d</span> / 2)² ·{" "}
-                    <span className="font-serif italic">l</span>){" "}
-                    <ArrowRight className="inline h-3.5 w-3.5 text-sky-400" />{" "}
-                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-xs text-indigo-300">
-                      cm³
-                    </span>
-                  </div>
-                  <div className="mt-3 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-emerald-300">
-                    ⇒ V = 9.240 ± 0.064 cm³ (err 0.69%)
-                  </div>
-                </div>
-              )}
-
-              {current.id === "matrix" && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-6">
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif italic text-base text-sky-300">
-                        σₓ
-                      </span>
-                      <span>=</span>
-                      <span className="inline-grid grid-cols-2 gap-x-3 rounded border-x-2 border-slate-400 px-2.5 py-0.5 text-center text-slate-100">
-                        <span>0</span>
-                        <span>1</span>
-                        <span>1</span>
-                        <span>0</span>
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif italic text-base text-sky-300">
-                        σ_z
-                      </span>
-                      <span>=</span>
-                      <span className="inline-grid grid-cols-2 gap-x-3 rounded border-x-2 border-slate-400 px-2.5 py-0.5 text-center text-slate-100">
-                        <span>1</span>
-                        <span>0</span>
-                        <span>0</span>
-                        <span>-1</span>
-                      </span>
-                    </div>
-                  </div>
-                  <div>
-                    <span className="text-slate-200">comm</span> ={" "}
-                    <span className="font-serif italic text-sky-300">σₓ</span> @{" "}
-                    <span className="font-serif italic text-sky-300">σ_z</span>{" "}
-                    −{" "}
-                    <span className="font-serif italic text-sky-300">σ_z</span>{" "}
-                    @{" "}
-                    <span className="font-serif italic text-sky-300">σₓ</span>
-                  </div>
-                  <div>
-                    <span className="font-serif italic text-slate-200">
-                      E_kin
-                    </span>{" "}
-                    = 0.5 · <span className="font-serif italic">m</span> ·{" "}
-                    <span className="font-serif italic">v</span>²
-                  </div>
-                </div>
-              )}
+            <div className="flex flex-1 items-center bg-[#181a1f] p-3">
+              <Image
+                src={currentImg.src}
+                alt={currentImg.alt}
+                width={1200}
+                height={320}
+                className="h-auto w-full rounded-lg object-contain"
+              />
             </div>
           </div>
         </div>
