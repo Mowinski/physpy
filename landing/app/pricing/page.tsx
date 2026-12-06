@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, Check, GraduationCap, Sparkles, User, Users } from "lucide-react";
+import { Building2, Check, GraduationCap, User, Users } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useAuth } from "@/lib/auth";
 import { trackEvent } from "@/lib/analytics";
@@ -42,11 +42,7 @@ export default function PricingPage() {
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         {/* Header */}
         <div className="mx-auto max-w-2xl text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-sky-300">
-            <Sparkles className="h-3.5 w-3.5" />
-            {t.pricing.eyebrow}
-          </span>
-          <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
+          <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
             {t.pricing.title}
           </h1>
           <p className="mt-4 text-base text-slate-400 sm:text-lg">

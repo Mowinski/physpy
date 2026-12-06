@@ -59,7 +59,7 @@ export interface Translations {
       title: string;
       description: string;
       bullets: string[];
-      visualType: "ide" | "units" | "cells" | "plots" | "export";
+      visualType: "ide" | "units" | "symbolic" | "cells" | "plots" | "export";
     }>;
   };
   downloadSection: {
@@ -163,7 +163,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       tabs: [
         {
           id: "units",
-          label: "Jednostki i ciśnienie",
+          label: "Jednostki",
           caption: "Automatyczna analiza wymiarowa i konwersja -> [kPa]",
           asciiLines: [
             "export const \\rho_0 = 1000.0 [kg/m^3]",
@@ -227,6 +227,19 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
             "Struktury struct z automatycznymi jednostkami pól",
           ],
           visualType: "units",
+        },
+        {
+          id: "symbolic",
+          tag: "Obliczenia symboliczne",
+          title: "Algebra symboliczna SymPy z wynikiem w LaTeX",
+          description:
+            "Pochodne, całki, równania różniczkowe i upraszczanie wyrażeń działają natywnie w notatniku. Wyniki symboliczne renderują się czytelnie jako wzory matematyczne bezpośrednio pod komórką.",
+          bullets: [
+            "Pełna integracja z SymPy (diff, integrate, solve, simplify)",
+            "Automatyczne renderowanie wyrażeń symbolicznych w KaTeX",
+            "Łączenie obliczeń symbolicznych z jednostkami i wykresami numerycznymi",
+          ],
+          visualType: "symbolic",
         },
         {
           id: "cells",
@@ -463,7 +476,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       tabs: [
         {
           id: "units",
-          label: "Units & Pressure",
+          label: "Units",
           caption: "Automatic dimensional analysis and -> [kPa] conversion",
           asciiLines: [
             "export const \\rho_0 = 1000.0 [kg/m^3]",
@@ -527,6 +540,19 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
             "Zero-boilerplate struct definitions with unit-typed fields",
           ],
           visualType: "units",
+        },
+        {
+          id: "symbolic",
+          tag: "Symbolic Math",
+          title: "Symbolic algebra with SymPy & live LaTeX output",
+          description:
+            "Compute derivatives, integrals, differential equations, and algebraic simplifications natively in your notebook. Symbolic results render cleanly as typeset math right below each cell.",
+          bullets: [
+            "Full SymPy support (diff, integrate, solve, simplify)",
+            "Automatic KaTeX rendering for symbolic equations in output",
+            "Seamless handoff from symbolic formulas to numeric plots and units",
+          ],
+          visualType: "symbolic",
         },
         {
           id: "cells",

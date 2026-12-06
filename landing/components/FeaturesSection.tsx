@@ -19,6 +19,11 @@ const FEATURE_SCREENSHOTS: Record<
     alt: "PhysPy — Live KaTeX, pint units & const",
     title: "demo.ppy — Units & KaTeX",
   },
+  symbolic: {
+    src: "/images/feature-symbolic.png",
+    alt: "PhysPy — Symbolic math with SymPy & LaTeX",
+    title: "symbolic_math.ppy — SymPy + LaTeX",
+  },
   cells: {
     src: "/images/feature-cells.png",
     alt: "PhysPy — # %% cells and Variables Drawer",
@@ -31,7 +36,7 @@ const FEATURE_SCREENSHOTS: Record<
   },
 };
 
-const SHOT_ORDER = ["ide", "units", "cells", "export"] as const;
+const SHOT_ORDER = ["ide", "units", "symbolic", "cells", "export"] as const;
 
 function FeatureVisual({
   type,
@@ -125,10 +130,7 @@ export function FeaturesSection() {
     <section id="features" className="py-20 sm:py-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="mx-auto max-w-2xl text-center">
-          <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-indigo-300">
-            {t.features.eyebrow}
-          </span>
-          <h2 className="mt-4 text-3xl font-bold tracking-tight text-white sm:text-4xl">
+          <h2 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
             {t.features.title}
           </h2>
           <p className="mt-3 text-base text-slate-400">
