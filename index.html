@@ -987,9 +987,10 @@
         <div class="dialog-custom-row">
           <label for="var-desc-input">Opis:</label>
           <div class="dialog-input-group">
-            <input id="var-desc-input" type="text" placeholder="np. masa piknometru" autocomplete="off" />
+            <input id="var-desc-input" type="text" placeholder="np. masa piknometru lub $\theta = \pi$" autocomplete="off" />
           </div>
         </div>
+        <div id="var-desc-preview" class="var-desc-preview" hidden></div>
         <p id="var-desc-error" class="dialog-hint" style="color: #f87171; min-height: 1.2em; margin-top: 4px;"></p>
 
         <div class="dialog-footer">
@@ -1031,10 +1032,12 @@
     <dialog id="plot-lightbox-dialog" class="plot-lightbox-modal">
       <div class="plot-lightbox-toolbar">
         <span id="plot-lightbox-title" class="plot-lightbox-title">Plot Inspector</span>
-        <span id="plot-lightbox-coords" class="plot-lightbox-coords">Hover over axes for (x, y) · Wheel to zoom · Drag to pan · Shift+Drag to measure Δ</span>
+        <span id="plot-lightbox-coords" class="plot-lightbox-coords">Hover over axes for (x, y) · Drag box to zoom · Wheel to zoom · Shift+Drag to measure Δ</span>
         <div class="plot-lightbox-actions">
+          <button type="button" id="btn-lb-box-zoom" class="plot-lb-mode-btn is-active" aria-pressed="true" title="Box Zoom: drag a rectangle to zoom in (click to switch to Pan)">⬚ Box Zoom</button>
+          <button type="button" id="btn-lb-zoom-back" title="Step back one zoom level" disabled>↩</button>
+          <button type="button" id="btn-lb-reset-zoom" title="Reset zoom and pan (or double-click plot)">Reset Zoom</button>
           <button type="button" id="btn-lb-toggle-repl" title="Toggle Figure REPL sidebar">⌨ REPL</button>
-          <button type="button" id="btn-lb-reset-zoom">Reset Zoom</button>
           <button type="button" id="btn-lb-copy-coords">📋 Copy (x, y)</button>
           <button type="button" id="btn-lb-pin">📌 Pin</button>
           <button type="button" id="btn-lb-save-png">💾 PNG</button>
@@ -1044,13 +1047,14 @@
         </div>
       </div>
       <div class="plot-lightbox-body">
-        <div id="plot-lightbox-stage" class="plot-lightbox-stage">
+        <div id="plot-lightbox-stage" class="plot-lightbox-stage is-box-zoom">
           <div id="plot-lightbox-canvas" class="plot-lightbox-canvas">
             <img id="plot-lightbox-img" alt="Plot preview" draggable="false" />
             <div id="plot-lb-crosshair-x" class="plot-lb-crosshair-x" hidden></div>
             <div id="plot-lb-crosshair-y" class="plot-lb-crosshair-y" hidden></div>
             <div id="plot-lb-measure-box" class="plot-lb-measure-box" hidden></div>
           </div>
+          <div id="plot-lb-zoom-box" class="plot-lb-zoom-box" hidden></div>
         </div>
         <aside id="plot-lightbox-repl" class="plot-lightbox-repl">
           <div class="plot-repl-header">

@@ -410,6 +410,7 @@ export function createVoicePttController(deps: VoicePttDeps): VoicePttController
         res.explanation || "Code inserted into cell.",
         tokParts.length > 0 ? tokParts.join(" · ") : "",
       );
+      voicePttPrompt.value = "";
       voicePttPreviewRow.hidden = true;
     } catch (err) {
       setVoiceUiStatus("error", err instanceof Error ? err.message : String(err));

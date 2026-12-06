@@ -26,8 +26,13 @@ SYMBOLS: dict[str, str] = json.loads(
 # name -> Python identifier. Python NFKC-normalizes identifiers, so we store the
 # normalized form explicitly (e.g. two glyphs that normalize to the same letter
 # would silently become the same variable - see tests/test_symbols.py).
+# For display glyphs that are not valid Python identifiers (e.g. `∇` for `nabla`),
+# fall back to the ASCII LaTeX command name so variables like `\nabla` and `\nabla_V` work.
 IDENTIFIERS: dict[str, str] = {
-    name: unicodedata.normalize("NFKC", char) for name, char in SYMBOLS.items()
+    name: (
+        norm if (norm := unicodedata.normalize("NFKC", char)).isidentifier() else name
+    )
+    for name, char in SYMBOLS.items()
 }
 
 # Accent commands -> Unicode combining marks (valid Python identifier characters).
@@ -44,12 +49,15 @@ ACCENTS: dict[str, str] = {
 }
 
 _ACCENT_ALT = "|".join(ACCENTS)
+_SYMBOL_NAME_ALT = "|".join(sorted(SYMBOLS, key=len, reverse=True))
+_SUB_SYM_NONCAP = rf"\\(?:{_SYMBOL_NAME_ALT})(?![A-Za-z])"
 _ACCENT_CALL = rf"\\({_ACCENT_ALT})\{{((?:\\[A-Za-z]+\w*|[A-Za-z_]\w*))\}}"
 _ACCENT_CALL_NONCAP = rf"\\(?:{_ACCENT_ALT})\{{(?:\\[A-Za-z]+\w*|[A-Za-z_]\w*)\}}"
 _ACCENT_CALL_RE = re.compile(_ACCENT_CALL)
+_TAIL_ESCAPE_RE = re.compile(rf"{_ACCENT_CALL}|\\({_SYMBOL_NAME_ALT})(?![A-Za-z])")
 _PLAIN_SYMBOL_RE = re.compile(r"\\([A-Za-z]+)(\w*)")
 _CONST_CALL_RE = re.compile(r"\\const\{([A-Za-z0-9_]+)\}")
-_TAIL_PATTERN = rf"(?:_{_ACCENT_CALL_NONCAP}|[A-Za-z0-9]|_(?!\\))*"
+_TAIL_PATTERN = rf"(?:_{_ACCENT_CALL_NONCAP}|_{_SUB_SYM_NONCAP}|[A-Za-z0-9]|_(?!\\))*"
 
 # \name tail or \accent{inner} tail, e.g. \rho_0, \bar{u}, \bar{u}_a, \u_\bar{t}
 SYMBOL_RE = re.compile(
@@ -66,10 +74,16 @@ NUMERIC_END_RE = re.compile(r"(?:^|[^\w.])(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)\s*$")
 def _resolve_tail(tail: str, src: str, i: int) -> str:
     if "\\" not in tail:
         return tail
-    return _ACCENT_CALL_RE.sub(
-        lambda m: resolve_accent_symbol(m.group(1), m.group(2), "", src, i),
-        tail,
-    )
+
+    def _sub(m: re.Match[str]) -> str:
+        acc, inn, sub_sym = m.groups()
+        if acc is not None and inn is not None:
+            return resolve_accent_symbol(acc, inn, "", src, i)
+        if sub_sym is not None and sub_sym in IDENTIFIERS:
+            return IDENTIFIERS[sub_sym]
+        return m.group(0)
+
+    return _TAIL_ESCAPE_RE.sub(_sub, tail)
 
 
 def resolve_symbol(name: str, tail: str, src: str, i: int) -> str:

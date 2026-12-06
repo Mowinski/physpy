@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { createPlainTextEditor, setDoc } from "./editor/setup";
 import { formatKeybindingBadge, formatKeybindingLabel, getKeybinding } from "./keybindingsRegistry";
+import type { CsvViewState } from "./types";
 import {
   type CsvDelimiter,
   detectCsvDelimiter,
@@ -81,6 +82,9 @@ export class CsvEditorController {
   private visibleRowLimit = 500;
   private suppressTextChange = false;
   private isDirtyRawText = false;
+  private lastActiveRow: number | null = null;
+  private lastActiveCol: number | null = null;
+  private restoreSeq = 0;
 
   constructor(opts: CsvEditorOptions) {
     this.opts = opts;
@@ -280,8 +284,11 @@ export class CsvEditorController {
       delimiter?: CsvDelimiter;
       hasHeader?: boolean;
       dirty?: boolean;
+      viewState?: CsvViewState;
     },
   ) {
+    const seq = ++this.restoreSeq;
+    const vs = opts?.viewState;
     this.lineEnding = text.includes("\r\n") ? "\r\n" : "\n";
     this.hadTrailingNewline = text.endsWith("\n") || text.endsWith("\r");
     this.delimiter = opts?.delimiter ?? detectCsvDelimiter(text, opts?.path);
@@ -292,10 +299,26 @@ export class CsvEditorController {
     this.sortState = null;
     this.visibleRowLimit = 500;
     this.isDirtyRawText = opts?.dirty ?? false;
+    this.lastActiveRow = vs?.activeRow ?? null;
+    this.lastActiveCol = vs?.activeCol ?? null;
 
     this.rows = parseCsv(text, this.delimiter);
+    if (this.lastActiveRow !== null) {
+      const startRow = this.hasHeader ? 1 : 0;
+      const needed = this.lastActiveRow - startRow + 1;
+      if (needed > this.visibleRowLimit) {
+        this.visibleRowLimit = needed;
+      }
+    }
+
     this.suppressTextChange = true;
     setDoc(this.textEditor, text);
+    if (vs) {
+      const len = this.textEditor.state.doc.length;
+      const anchor = Math.max(0, Math.min(len, vs.textCursorAnchor));
+      const head = Math.max(0, Math.min(len, vs.textCursorHead));
+      this.textEditor.dispatch({ selection: { anchor, head } });
+    }
     this.suppressTextChange = false;
 
     this.applyModeVisibility();
@@ -304,6 +327,24 @@ export class CsvEditorController {
     }
     this.updateStats();
     this.notifyState();
+
+    const applyScroll = () => {
+      if (this.restoreSeq !== seq) return;
+      if (vs) {
+        this.tableWrapper.scrollTop = vs.tableScrollTop;
+        this.tableWrapper.scrollLeft = vs.tableScrollLeft;
+        this.textEditor.scrollDOM.scrollTop = vs.textScrollTop;
+        this.textEditor.scrollDOM.scrollLeft = vs.textScrollLeft;
+      } else {
+        this.tableWrapper.scrollTop = 0;
+        this.tableWrapper.scrollLeft = 0;
+        this.textEditor.scrollDOM.scrollTop = 0;
+        this.textEditor.scrollDOM.scrollLeft = 0;
+      }
+    };
+    applyScroll();
+    this.textEditor.requestMeasure({ read() {}, write: applyScroll });
+    requestAnimationFrame(applyScroll);
   }
 
   switchMode(next: CsvViewMode) {
@@ -345,17 +386,46 @@ export class CsvEditorController {
     };
   }
 
+  getViewState(): CsvViewState {
+    const sel = this.textEditor.state.selection.main;
+    return {
+      tableScrollTop: this.tableWrapper.scrollTop,
+      tableScrollLeft: this.tableWrapper.scrollLeft,
+      textScrollTop: this.textEditor.scrollDOM.scrollTop,
+      textScrollLeft: this.textEditor.scrollDOM.scrollLeft,
+      textCursorAnchor: sel.anchor,
+      textCursorHead: sel.head,
+      activeRow: this.lastActiveRow,
+      activeCol: this.lastActiveCol,
+    };
+  }
+
   markSaved() {
     this.isDirtyRawText = false;
   }
 
-  focus() {
+  focus(preventScroll = false) {
     if (this.mode === "text") {
-      this.textEditor.focus();
+      if (preventScroll) {
+        this.textEditor.contentDOM.focus({ preventScroll: true });
+      } else {
+        this.textEditor.focus();
+      }
     } else {
+      if (this.lastActiveRow !== null && this.lastActiveCol !== null) {
+        const sel =
+          this.lastActiveRow === 0 && this.hasHeader
+            ? `.csv-th-text[data-row="0"][data-col="${this.lastActiveCol}"]`
+            : `tbody td[data-row="${this.lastActiveRow}"][data-col="${this.lastActiveCol}"]`;
+        const targetCell = this.tableEl.querySelector<HTMLElement>(sel);
+        if (targetCell) {
+          targetCell.focus({ preventScroll });
+          return;
+        }
+      }
       const firstCell = this.tableEl.querySelector<HTMLElement>("tbody td");
-      if (firstCell) firstCell.focus();
-      else this.tableWrapper.focus();
+      if (firstCell) firstCell.focus({ preventScroll });
+      else this.tableWrapper.focus({ preventScroll });
     }
   }
 
@@ -419,6 +489,10 @@ export class CsvEditorController {
           this.isDirtyRawText = true;
           this.opts.onChange();
         });
+        textSpan.addEventListener("focus", () => {
+          this.lastActiveRow = 0;
+          this.lastActiveCol = c;
+        });
         textSpan.addEventListener("keydown", (e) => this.handleCellKeyDown(e, 0, c));
         textSpan.addEventListener("blur", () => this.opts.onBlur?.());
         thInner.append(textSpan);
@@ -476,6 +550,10 @@ export class CsvEditorController {
           this.rows[r][c] = td.textContent ?? "";
           this.isDirtyRawText = true;
           this.opts.onChange();
+        });
+        td.addEventListener("focus", () => {
+          this.lastActiveRow = r;
+          this.lastActiveCol = c;
         });
         td.addEventListener("keydown", (e) => this.handleCellKeyDown(e, r, c));
         td.addEventListener("blur", () => this.opts.onBlur?.());

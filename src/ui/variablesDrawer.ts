@@ -2,11 +2,13 @@ import * as backend from "../backend";
 import { type ConstLocation, setNotebookExportedConsts } from "../editor/constLint";
 import {
   PHYSICAL_CONSTANTS,
+  PHYSPY_IDENT_RE,
   getConstantOverrides,
   getEffectiveConstant,
   replaceSymbolsInIdent,
 } from "../editor/symbols";
 import type { CellCollapseMode, CellState, DrawerTab, NotebookWarning, ScannedExport } from "../types";
+import { renderDescriptionWithLatexHtml } from "../markdownLatex";
 import { extractVariableDescriptions } from "../variableDescriptions";
 import { formatWarningLocationLabel } from "../warningUtils";
 
@@ -148,8 +150,8 @@ export function createVariablesDrawerController(
         if (!rest) return;
         const lineNo = lineIdx + 1;
 
-        // 1. `export def foo(...):` or `export class Bar...:`
-        const defMatch = rest.match(/^(?:def|class)\s+((?:\\[A-Za-z]+\w*|[A-Za-z_]\w*))/);
+        // 1. `export def foo(...):`, `export async def foo(...):`, `export class Bar...:`, `export struct Baz:`
+        const defMatch = rest.match(/^(?:async\s+def|def|class|struct)\s+((?:\\[A-Za-z]+\w*|[A-Za-z_]\w*))/);
         if (defMatch) {
           record(defMatch[1], cellIndex, lineNo, isConst);
           return;
@@ -173,7 +175,7 @@ export function createVariablesDrawerController(
         const lhs = rest.split("=")[0].trim();
         for (const piece of lhs.split(",")) {
           const tok = piece.trim();
-          if (/^(?:\\[A-Za-z]+\w*|[A-Za-z_]\w*)$/.test(tok)) {
+          if (PHYSPY_IDENT_RE.test(tok)) {
             record(tok, cellIndex, lineNo, isConst);
           }
         }
@@ -625,7 +627,8 @@ export function createVariablesDrawerController(
         const descText = descriptions.get(item.name);
         if (descText) {
           const descSpan = document.createElement("span");
-          descSpan.textContent = descText;
+          descSpan.className = "var-desc-content";
+          descSpan.innerHTML = renderDescriptionWithLatexHtml(descText);
           tdDesc.append(descSpan);
         } else {
           const emptyDesc = document.createElement("span");

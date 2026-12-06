@@ -5,7 +5,7 @@
  * while the document text stays plain ASCII. When the cursor/selection touches
  * a decorated range, the raw source is shown so it can be edited.
  */
-import { RangeSetBuilder, StateEffect } from "@codemirror/state";
+import { RangeSetBuilder, StateEffect, type Text } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import {
   Decoration,
@@ -20,6 +20,7 @@ import katex from "katex";
 import {
   ACCENTS,
   CONST_CALL_RE,
+  SYMBOLS,
   SYMBOL_RE,
   SYMBOL_TAIL_SOURCE,
   accentToLatex,
@@ -40,7 +41,111 @@ const EXPR_SYMBOL_SOURCE = `\\\\(?:(${ACCENT_ALT})\\{((?:\\\\[A-Za-z]+\\w*|[A-Za
  */
 const POWER_RE = /(?<=[\w)}])(\*\*|\^)(\([^()\n]+\)|-?[A-Za-z0-9_]+|\\[A-Za-z]+)/g;
 const SQRT_PREFIX_RE = /(?<![A-Za-z0-9_])(?:(?:np|numpy|math|sp|sympy|jnp|cp)\.)?sqrt\(/g;
-const UNIT_ARROW_RE = /->(?=\s*\[[^[\]\n]+\])/g;
+const UNIT_ARROW_RE = /->(?=\s*\[[^[\]\n,;:="']+\])/g;
+const UNIT_LITERAL_RE =
+  /(?:(?<![A-Za-z0-9_\\])(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:\(\d+(?:\.\d+)?\))?(?:[eE][+-]?\d[\d_]*)?|->)\s*(\[([^[\]\n,;:="']+)\])/g;
+const STRUCT_HEADER_RE =
+  /^[ \t]*(?:export[ \t]+)?struct[ \t]+[A-Za-z_]\w*(?:\([^)]*\))?[ \t]*:[ \t]*(?:#.*)?$/;
+const STRUCT_FIELD_UNIT_RE =
+  /^([ \t]+)(?:\\?[A-Za-z_]\w*(?:_[A-Za-z0-9_\\{}]+)?)[ \t]*:[ \t]*(\[([^[\]\n,;:="']+)\])(?:[ \t]*=.*)?[ \t]*(?:#.*)?$/;
+const UNIT_SYMBOL_RE = /\\([A-Za-z]+)/g;
+const UNIT_MICRO_SPACE_RE = /μ\s+([A-Za-zΩ]+)/g;
+const UNIT_MUL_RE = /\s*(?<!\*)\*(?!\*)\s*/g;
+const UNIT_POWER_RE = /(?<=[\p{L}\p{N})°%])(\*\*|\^)(\([^()\n]+\)|[+-]?[\p{L}\p{N}.]+)/gu;
+
+export interface UnitSpan {
+  start: number;
+  end: number;
+  raw: string;
+  inner: string;
+}
+
+export interface UnitDisplayPart {
+  kind: "text" | "sup";
+  value: string;
+}
+
+function isInsideStructBody(doc: Text, lineNumber: number, fieldIndentLen: number): boolean {
+  for (let l = lineNumber - 1; l >= 1; l--) {
+    const prevText = doc.line(l).text;
+    const stripped = prevText.trim();
+    if (!stripped || stripped.startsWith("#")) continue;
+    const prevIndentLen = prevText.length - prevText.replace(/^[ \t]+/, "").length;
+    if (prevIndentLen < fieldIndentLen) {
+      return STRUCT_HEADER_RE.test(prevText);
+    }
+  }
+  return false;
+}
+
+/**
+ * Find physical unit bracket literals (`1000.0 [kg/m^3]`, `x -> [kPa]`, and `struct` field `a: [mm]`)
+ * within a single line of PhysPy source code. Offsets are relative to the start of `lineText`.
+ */
+export function findUnitLiteralsInLine(
+  lineText: string,
+  lineNumber = 1,
+  doc?: Text,
+): UnitSpan[] {
+  const spans: UnitSpan[] = [];
+  const seen = new Set<number>();
+
+  const fieldMatch = STRUCT_FIELD_UNIT_RE.exec(lineText);
+  if (fieldMatch && doc && isInsideStructBody(doc, lineNumber, fieldMatch[1].length)) {
+    const raw = fieldMatch[2];
+    const inner = fieldMatch[3].trim();
+    if (inner.length > 0) {
+      const start = lineText.indexOf(raw, fieldMatch[1].length);
+      if (start >= 0) {
+        seen.add(start);
+        spans.push({ start, end: start + raw.length, raw, inner });
+      }
+    }
+  }
+
+  for (const m of lineText.matchAll(UNIT_LITERAL_RE)) {
+    const raw = m[1];
+    const inner = m[2].trim();
+    if (!inner) continue;
+    const start = m.index! + (m[0].length - raw.length);
+    if (seen.has(start)) continue;
+    seen.add(start);
+    spans.push({ start, end: start + raw.length, raw, inner });
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+/**
+ * Format raw inner unit text (e.g. `kg/m^3`, `\mu m`, `W/(m^2*K^4)`) into plain text and superscript parts
+ * for rendering inside a compact inline unit pill.
+ */
+export function formatUnitParts(rawInner: string): UnitDisplayPart[] {
+  let normalized = rawInner.trim();
+  normalized = normalized.replace(UNIT_SYMBOL_RE, (full, name: string) =>
+    name in SYMBOLS ? SYMBOLS[name] : full,
+  );
+  normalized = normalized.replace(UNIT_MICRO_SPACE_RE, "μ$1");
+  normalized = normalized.replace(UNIT_MUL_RE, "·");
+
+  const parts: UnitDisplayPart[] = [];
+  let cursor = 0;
+  for (const m of normalized.matchAll(new RegExp(UNIT_POWER_RE.source, "gu"))) {
+    const idx = m.index!;
+    if (idx > cursor) {
+      parts.push({ kind: "text", value: normalized.slice(cursor, idx) });
+    }
+    const rawExp = m[2];
+    const exp = rawExp.startsWith("(") && rawExp.endsWith(")") ? rawExp.slice(1, -1) : rawExp;
+    parts.push({ kind: "sup", value: exp });
+    cursor = idx + m[0].length;
+  }
+  if (cursor < normalized.length) {
+    parts.push({ kind: "text", value: normalized.slice(cursor) });
+  }
+  return parts;
+}
 
 function expToLatex(exp: string): string {
   // Strip outer parens for simple expressions like `(n+1)` -> `n+1`, keep if needed
@@ -234,6 +339,63 @@ class MathWidget extends WidgetType {
   }
 }
 
+class UnitWidget extends WidgetType {
+  constructor(
+    readonly inner: string,
+    readonly raw: string,
+  ) {
+    super();
+  }
+
+  eq(other: UnitWidget): boolean {
+    return other.inner === this.inner && other.raw === this.raw;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-unit-literal cm-unit-badge";
+    span.title = this.raw;
+    for (const part of formatUnitParts(this.inner)) {
+      if (part.kind === "sup") {
+        const sup = document.createElement("sup");
+        sup.className = "cm-unit-sup";
+        sup.textContent = part.value;
+        span.appendChild(sup);
+      } else {
+        span.appendChild(document.createTextNode(part.value));
+      }
+    }
+
+    span.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      try {
+        const pos = view.posAtDOM(span);
+        if (pos != null && pos >= 0) {
+          // Place cursor right before the closing `]` so the user can edit the unit immediately.
+          const targetPos = Math.min(view.state.doc.length, pos + Math.max(1, this.raw.length - 1));
+          view.dispatch({
+            selection: { anchor: targetPos, head: targetPos },
+            scrollIntoView: false,
+          });
+          view.focus();
+        }
+      } catch {
+        view.focus();
+      }
+    });
+
+    return span;
+  }
+
+  updateDOM(): boolean {
+    return false;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
 function inStringOrComment(state: EditorView["state"], tree: Tree, pos: number): boolean {
   for (let node: any = tree.resolveInner(pos, 1); node; node = node.parent) {
     if (/Comment/.test(node.name)) return true;
@@ -259,9 +421,10 @@ interface Item {
   from: number;
   to: number;
   deco: Decoration;
+  atomic: boolean;
 }
 
-function buildDecorations(view: EditorView): DecorationSet {
+function buildDecorations(view: EditorView): { decorations: DecorationSet; atomicDecos: DecorationSet } {
   const items: Item[] = [];
   const { state } = view;
   const tree = syntaxTree(state);
@@ -284,16 +447,49 @@ function buildDecorations(view: EditorView): DecorationSet {
       const text = line.text;
       const lineFrom = line.from;
 
+      const unitSpans = findUnitLiteralsInLine(text, l, state.doc)
+        .map((u) => ({
+          start: lineFrom + u.start,
+          end: lineFrom + u.end,
+          raw: u.raw,
+          inner: u.inner,
+        }))
+        .filter((u) => !inStringOrComment(state, tree, u.start));
+
+      const isInsideUnit = (start: number, end: number) =>
+        unitSpans.some((u) => start >= u.start && end <= u.end);
+
+      for (const u of unitSpans) {
+        if (cursorTouches(u.start, u.end)) {
+          items.push({
+            from: u.start,
+            to: u.end,
+            deco: Decoration.mark({ class: "cm-unit-literal cm-unit-editing" }),
+            atomic: false,
+          });
+        } else {
+          items.push({
+            from: u.start,
+            to: u.end,
+            deco: Decoration.replace({
+              widget: new UnitWidget(u.inner, u.raw),
+            }),
+            atomic: true,
+          });
+        }
+      }
+
       for (const call of findSqrtCalls(text)) {
         const start = lineFrom + call.start;
         const end = lineFrom + call.end;
-        if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
+        if (isInsideUnit(start, end) || inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         items.push({
           from: start,
           to: end,
           deco: Decoration.replace({
             widget: new MathWidget(`\\sqrt{${exprToLatex(call.inner)}}`, call.raw, "cm-math-sqrt"),
           }),
+          atomic: true,
         });
       }
 
@@ -303,7 +499,7 @@ function buildDecorations(view: EditorView): DecorationSet {
         const [raw, cname] = m;
         const entry = getEffectiveConstant(cname);
         if (!entry) continue;
-        if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
+        if (isInsideUnit(start, end) || inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         const title = entry.overridden
           ? `${raw} = ${entry.value} ${entry.unit} (${entry.label}; default: ${entry.defaultValue})`
           : `${raw} = ${entry.value} ${entry.unit} (${entry.label})`;
@@ -318,6 +514,7 @@ function buildDecorations(view: EditorView): DecorationSet {
               title,
             ),
           }),
+          atomic: true,
         });
       }
 
@@ -342,11 +539,12 @@ function buildDecorations(view: EditorView): DecorationSet {
           raw = `${base}_${raw}`;
           latex = `${baseLatex}_{${latex}}`;
         }
-        if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
+        if (isInsideUnit(start, end) || inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         items.push({
           from: start,
           to: end,
           deco: Decoration.replace({ widget: new MathWidget(latex, raw) }),
+          atomic: true,
         });
       }
 
@@ -354,26 +552,28 @@ function buildDecorations(view: EditorView): DecorationSet {
         const start = lineFrom + m.index!;
         const end = start + m[0].length;
         const [raw, , exp] = m;
-        if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
+        if (isInsideUnit(start, end) || inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         items.push({
           from: start,
           to: end,
           deco: Decoration.replace({
             widget: new MathWidget(expToLatex(exp), raw, "cm-math-power"),
           }),
+          atomic: true,
         });
       }
 
       for (const m of text.matchAll(UNIT_ARROW_RE)) {
         const start = lineFrom + m.index!;
         const end = start + m[0].length;
-        if (inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
+        if (isInsideUnit(start, end) || inStringOrComment(state, tree, start) || cursorTouches(start, end)) continue;
         items.push({
           from: start,
           to: end,
           deco: Decoration.replace({
             widget: new MathWidget("\\to", "->", "cm-math-arrow"),
           }),
+          atomic: true,
         });
       }
     }
@@ -381,21 +581,28 @@ function buildDecorations(view: EditorView): DecorationSet {
 
   items.sort((a, b) => a.from - b.from || a.to - b.to);
   const builder = new RangeSetBuilder<Decoration>();
+  const atomicBuilder = new RangeSetBuilder<Decoration>();
   let lastEnd = -1;
   for (const it of items) {
     if (it.from < lastEnd) continue; // skip overlapping
     builder.add(it.from, it.to, it.deco);
+    if (it.atomic) {
+      atomicBuilder.add(it.from, it.to, it.deco);
+    }
     lastEnd = it.to;
   }
-  return builder.finish();
+  return { decorations: builder.finish(), atomicDecos: atomicBuilder.finish() };
 }
 
 export const mathSymbols = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    atomicDecos: DecorationSet;
 
     constructor(view: EditorView) {
-      this.decorations = buildDecorations(view);
+      const built = buildDecorations(view);
+      this.decorations = built.decorations;
+      this.atomicDecos = built.atomicDecos;
     }
 
     update(u: ViewUpdate) {
@@ -406,7 +613,9 @@ export const mathSymbols = ViewPlugin.fromClass(
         syntaxTree(u.startState) !== syntaxTree(u.state) ||
         u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshMathSymbolsEffect)))
       ) {
-        this.decorations = buildDecorations(u.view);
+        const built = buildDecorations(u.view);
+        this.decorations = built.decorations;
+        this.atomicDecos = built.atomicDecos;
       }
     }
   },
@@ -414,7 +623,7 @@ export const mathSymbols = ViewPlugin.fromClass(
     decorations: (v) => v.decorations,
     provide: (plugin) =>
       EditorView.atomicRanges.of((view) => {
-        return view.plugin(plugin)?.decorations || Decoration.none;
+        return view.plugin(plugin)?.atomicDecos || Decoration.none;
       }),
   },
 );

@@ -9,6 +9,7 @@ import {
   validateVariableName,
 } from "../refactor";
 import type { CellCollapseMode, CellState, MenuAction, ParsedCell, TabDoc } from "../types";
+import { renderDescriptionWithLatexHtml } from "../markdownLatex";
 import { updateVariableDescriptionInSource } from "../variableDescriptions";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -162,13 +163,27 @@ export function createRefactorAndOutlineController(
     const form = $<HTMLFormElement>("var-desc-form");
     const targetEl = $<HTMLParagraphElement>("var-desc-target");
     const input = $<HTMLInputElement>("var-desc-input");
+    const previewEl = document.getElementById("var-desc-preview") as HTMLDivElement | null;
     const errorEl = $<HTMLParagraphElement>("var-desc-error");
     const btnClear = $<HTMLButtonElement>("btn-clear-var-desc");
     const btnCancel = $<HTMLButtonElement>("btn-cancel-var-desc");
 
+    const updatePreview = (raw: string) => {
+      if (!previewEl) return;
+      const trimmed = raw.trim();
+      if (!trimmed || (!trimmed.includes("$") && !trimmed.includes("\\"))) {
+        previewEl.hidden = true;
+        previewEl.innerHTML = "";
+        return;
+      }
+      previewEl.innerHTML = renderDescriptionWithLatexHtml(trimmed);
+      previewEl.hidden = false;
+    };
+
     if (!varDescDialogBound) {
       varDescDialogBound = true;
       deps.attachDialogLightDismiss(dialog);
+      input.addEventListener("input", () => updatePreview(input.value));
       btnCancel.addEventListener("click", () => {
         if (dialog.open) dialog.close();
       });
@@ -210,6 +225,7 @@ export function createRefactorAndOutlineController(
     }
 
     input.value = currentDesc;
+    updatePreview(currentDesc);
     btnClear.hidden = !currentDesc;
     errorEl.textContent = defCell
       ? ""

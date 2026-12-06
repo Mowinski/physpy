@@ -1373,6 +1373,9 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
                 workspaceDir: deps.getRootDir(),
               });
         proposedAiCode = res.code;
+        aiPromptInput.value = "";
+        aiPromptInput.style.height = "auto";
+        updateAiTokenEstimate();
         aiStatusBar.hidden = true;
         const tokParts: string[] = [];
         if (typeof res.input_tokens === "number") tokParts.push(`↑ ${res.input_tokens} tok`);

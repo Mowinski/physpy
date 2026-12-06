@@ -365,6 +365,9 @@ const tabsManagerCtrl = createTabsManagerController({
   getDirty: () => dirty,
   setDirty: (val) => { dirty = val; },
   getCells: () => cells,
+  getLastFocusedCell: () => lastFocusedCell,
+  setLastFocusedCell: (c) => { lastFocusedCell = c; },
+  applyCellKindUI: (c) => applyCellKindUI(c),
   getRootDir: () => rootDir,
   getWorkspaceRoots: () => workspaceRoots,
   getExcludedWorkspacePaths: () => excludedWorkspacePaths,
@@ -438,7 +441,7 @@ function attachDialogLightDismiss(dialog: HTMLDialogElement) {
     pressedOutside = outside(e);
   });
   dialog.addEventListener("pointerup", (e) => {
-    if (pressedOutside && outside(e)) dialog.close();
+    if (pressedOutside && outside(e) && dialog.dataset.busy !== "true") dialog.close();
   });
 }
 

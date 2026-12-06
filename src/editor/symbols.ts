@@ -63,17 +63,26 @@ export const ACCENTS: Record<string, string> = {
 };
 
 export const ACCENT_ALT = Object.keys(ACCENTS).join("|");
+const SYMBOL_NAME_ALT = Object.keys(SYMBOLS)
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+const SUB_SYM_NONCAP = `\\\\(?:${SYMBOL_NAME_ALT})(?![A-Za-z])`;
 const ACCENT_CALL_SOURCE = `\\\\(${ACCENT_ALT})\\{((?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*))\\}`;
 const ACCENT_CALL_NONCAP = `\\\\(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}`;
 const ACCENT_CALL_RE = new RegExp(`^${ACCENT_CALL_SOURCE}$`);
-const ACCENT_CALL_GLOBAL_RE = new RegExp(ACCENT_CALL_SOURCE, "g");
+const TAIL_ESCAPE_GLOBAL_RE = new RegExp(`${ACCENT_CALL_SOURCE}|\\\\(${SYMBOL_NAME_ALT})(?![A-Za-z])`, "g");
 const PLAIN_SYMBOL_RE = /^\\([A-Za-z]+)(\w*)$/;
-export const SYMBOL_TAIL_SOURCE = `(?:_${ACCENT_CALL_NONCAP}|[A-Za-z0-9]|_(?!\\\\))*`;
+export const SYMBOL_TAIL_SOURCE = `(?:_${ACCENT_CALL_NONCAP}|_${SUB_SYM_NONCAP}|[A-Za-z0-9]|_(?!\\\\))*`;
 
-/** Matches `\rho_0`, `\bar{u}`, `\bar{u}_a`, `\u_\bar{t}`, ... (same regex as transpiler/src/physpy/symbols.py). */
+/** Matches `\rho_0`, `\nabla_\theta`, `\bar{u}`, `\bar{u}_a`, `\u_\bar{t}`, ... (same regex as transpiler/src/physpy/symbols.py). */
 export const SYMBOL_RE = new RegExp(
   `\\\\(?:(${ACCENT_ALT})\\{((?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*))\\}|([A-Za-z]+))(${SYMBOL_TAIL_SOURCE})`,
   "g",
+);
+
+/** Matches a single PhysPy identifier (plain, LaTeX symbol with optional subscript symbols/accents, or plain_\\sym). */
+export const PHYSPY_IDENT_RE = new RegExp(
+  `^(?:\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${SYMBOL_TAIL_SOURCE}|[A-Za-z_]\\w*(?:\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${SYMBOL_TAIL_SOURCE}\\w*)*)$`,
 );
 
 function formatSubscriptTail(tail: string): string {
@@ -85,10 +94,13 @@ function formatSubscriptTail(tail: string): string {
     }
     if (sub.includes("\\")) {
       const formatted = sub.replace(
-        new RegExp(`${ACCENT_CALL_SOURCE}|_`, "g"),
-        (full, acc?: string, inn?: string) => {
+        new RegExp(`${ACCENT_CALL_SOURCE}|\\\\(${SYMBOL_NAME_ALT})(?![A-Za-z])|_`, "g"),
+        (full, acc?: string, inn?: string, subSym?: string) => {
           if (acc !== undefined && inn !== undefined) {
             return accentToLatex(acc, inn, "");
+          }
+          if (subSym !== undefined) {
+            return `\\${subSym}`;
           }
           return full === "_" ? "\\_" : full;
         },
@@ -163,6 +175,9 @@ export function varNameToLatex(varName: string): string | null {
   if (subMatch) {
     return toLatex(subMatch[1], subMatch[2]);
   }
+  if (trimmed in SYMBOLS && !/^[\p{L}_]$/u.test(SYMBOLS[trimmed])) {
+    return `\\${trimmed}`;
+  }
   return null;
 }
 
@@ -194,10 +209,20 @@ export function accentToLatex(accent: string, inner: string, tail: string): stri
 
 function resolveTail(tail: string): string {
   if (!tail.includes("\\")) return tail;
-  return tail.replace(ACCENT_CALL_GLOBAL_RE, (full, acc: string, inn: string) => {
-    const resolved = resolveAccentSymbolIdent(acc, inn, "");
-    return resolved !== null ? resolved : full;
-  });
+  return tail.replace(
+    new RegExp(TAIL_ESCAPE_GLOBAL_RE.source, "g"),
+    (full, acc?: string, inn?: string, subSym?: string) => {
+      if (acc !== undefined && inn !== undefined) {
+        const resolved = resolveAccentSymbolIdent(acc, inn, "");
+        return resolved !== null ? resolved : full;
+      }
+      if (subSym !== undefined) {
+        const resolved = resolveSymbolIdent(subSym, "");
+        return resolved !== null ? resolved : full;
+      }
+      return full;
+    },
+  );
 }
 
 /**
@@ -214,7 +239,9 @@ export function resolveSymbolIdent(name: string, tail: string): string | null {
   }
   const resolvedTail = resolveTail(tail);
   if (name in SYMBOLS) {
-    return (SYMBOLS[name] + resolvedTail).normalize("NFKC");
+    const ch = SYMBOLS[name].normalize("NFKC");
+    const identBase = /^[\p{L}_]$/u.test(ch) ? ch : name;
+    return (identBase + resolvedTail).normalize("NFKC");
   }
   if (tail.startsWith("_")) {
     return `${name}${resolvedTail}`.normalize("NFKC");

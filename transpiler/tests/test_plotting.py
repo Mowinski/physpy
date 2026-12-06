@@ -101,3 +101,45 @@ def test_plot_creates_isolated_figure_copies_for_modal_repl():
     assert reset_res["history"] == []
     assert reset_res["plot_meta"]["axes"][0]["xlim"] != [0.0, 50.0]
     assert reset_res["plot_meta"]["axes"][0]["xlabel"] == ""
+
+
+def test_plot_plt_stores_editable_figure_and_axes_meta():
+    session = NotebookSession()
+    res = session.run_cell(
+        "import matplotlib.pyplot as plt\n"
+        "plt.plot([0, 1, 2], [0, 1, 4], label='parabola')\n"
+        "plt.xlabel('x')\n"
+        "plt.ylabel('y')\n"
+        "plt.title('Pyplot Figure')\n"
+        "plt.grid(True)\n"
+        "plt.legend()\n"
+        "plot plt\n"
+    )
+    assert res.code == 0, res.stderr
+    assert len(res.plots) == 1
+    assert len(res.plot_meta) == 1
+    meta = res.plot_meta[0]
+    plot_id = meta["plot_id"]
+    assert plot_id != ""
+    assert plot_id in session.plot_store
+    assert len(meta["axes"]) == 1
+    assert meta["axes"][0]["title"] == "Pyplot Figure"
+    assert meta["axes"][0]["xlabel"] == "x"
+    assert meta["axes"][0]["ylabel"] == "y"
+    assert meta["axes"][0]["grid"] is True
+    assert meta["axes"][0]["legend"] is True
+
+    repl = session.eval_plot_code(plot_id, "ax.set_title('Edited via REPL')")
+    assert repl["ok"] is True
+    assert repl["code"] == 0, repl["stderr"]
+    assert repl["plot_meta"]["axes"][0]["title"] == "Edited via REPL"
+
+    # Box-zoom set_xlim/set_ylim commands deduplicate cleanly in history
+    z1 = session.eval_plot_code(plot_id, "ax.set_xlim(0.2, 1.8); ax.set_ylim(0.1, 3.5)")
+    assert z1["ok"] is True and z1["code"] == 0
+    z2 = session.eval_plot_code(plot_id, "ax.set_xlim(0.5, 1.5); ax.set_ylim(0.25, 2.25)")
+    assert z2["ok"] is True and z2["code"] == 0
+    assert z2["history"].count("ax.set_xlim(0.5, 1.5); ax.set_ylim(0.25, 2.25)") == 1
+    assert not any("0.2, 1.8" in h for h in z2["history"])
+    assert z2["plot_meta"]["axes"][0]["xlim"] == [0.5, 1.5]
+    assert z2["plot_meta"]["axes"][0]["ylim"] == [0.25, 2.25]

@@ -89,6 +89,35 @@ export interface NotebookOutputsFile {
 
 export type TabKind = "notebook" | "settings" | "csv" | "latex" | "image" | "pdf";
 
+export interface NotebookViewState {
+  scrollTop: number;
+  scrollLeft: number;
+  activeCellIdx: number;
+  cursorAnchor: number;
+  cursorHead: number;
+  activeCellMdEditing?: boolean;
+}
+
+export interface LatexViewState {
+  scrollTop: number;
+  scrollLeft: number;
+  cursorAnchor: number;
+  cursorHead: number;
+  pdfScrollTop: number;
+  pdfScrollLeft: number;
+}
+
+export interface CsvViewState {
+  tableScrollTop: number;
+  tableScrollLeft: number;
+  textScrollTop: number;
+  textScrollLeft: number;
+  textCursorAnchor: number;
+  textCursorHead: number;
+  activeRow?: number | null;
+  activeCol?: number | null;
+}
+
 export interface TabDoc {
   id: number;
   kind?: TabKind;
@@ -100,6 +129,9 @@ export interface TabDoc {
   fileBoundInterpreter?: boolean;
   collapsedCells?: CellCollapseMode[];
   savedOutputs?: NotebookOutputsFile | null;
+  notebookViewState?: NotebookViewState;
+  latexViewState?: LatexViewState;
+  csvViewState?: CsvViewState;
   csvMode?: CsvViewMode;
   csvDelimiter?: CsvDelimiter;
   csvHasHeader?: boolean;

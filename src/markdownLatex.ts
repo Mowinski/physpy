@@ -7,6 +7,7 @@
  *   lists (`-`, `*`, `1.`), blockquotes (`>`), tables (`| col |`), horizontal rules (`---`).
  */
 import katex from "katex";
+import { ACCENTS, SYMBOLS, accentToLatex, isValidAccentSymbol, isValidSymbol, toLatex } from "./editor/symbols";
 
 function escapeHtml(str: string): string {
   return str
@@ -276,6 +277,178 @@ export function renderStdoutWithLatexHtml(stdout: string): string {
   }
   if (lastIndex < stdout.length) {
     out += escapeHtml(stdout.slice(lastIndex));
+  }
+  return out;
+}
+
+const DESC_DELIMITED_MATH_RE =
+  /\\\$|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)/g;
+
+const BARE_LATEX_SYMBOLS = new Set([
+  ...Object.keys(SYMBOLS),
+  "infty",
+  "partial",
+  "nabla",
+  "pm",
+  "mp",
+  "times",
+  "cdot",
+  "approx",
+  "equiv",
+  "neq",
+  "leq",
+  "geq",
+  "le",
+  "ge",
+  "to",
+  "rightarrow",
+  "leftarrow",
+  "Rightarrow",
+  "circ",
+  "int",
+  "sum",
+  "prod",
+  "lim",
+  "varepsilon",
+  "varphi",
+  "vartheta",
+  "varrho",
+  "varsigma",
+  "varpi",
+  "ell",
+  "propto",
+  "sim",
+  "simeq",
+  "cong",
+  "perp",
+  "parallel",
+  "angle",
+  "forall",
+  "exists",
+  "in",
+  "notin",
+  "subset",
+  "supset",
+  "cup",
+  "cap",
+  "emptyset",
+]);
+
+const BARE_LATEX_ACCENTS = Object.keys(ACCENTS).join("|");
+const NESTED_BRACE_ARG = `\\{(?:[^{}]|\\{[^{}]*\\})*\\}`;
+const BARE_SUB_SUP = `(?:(?:\\\\limits)?(?:_(?:${NESTED_BRACE_ARG}|\\\\[A-Za-z]+|[A-Za-z0-9]+)|\\^(?:${NESTED_BRACE_ARG}|\\\\[A-Za-z]+|[+-]?[A-Za-z0-9]+)))*`;
+const BARE_LATEX_RE = new RegExp(
+  [
+    // 1. \frac{...}{...}
+    `(\\\\frac${NESTED_BRACE_ARG}${NESTED_BRACE_ARG})`,
+    // 2. \sqrt[...]{...} or \sqrt{...}
+    `(\\\\sqrt(?:\\[[^\\]]*\\])?${NESTED_BRACE_ARG})`,
+    // 3. \bar{u}_a, \hat{\theta}, \mathrm{...}, \text{...}, etc.
+    `(\\\\(${BARE_LATEX_ACCENTS}|mathrm|mathbf|mathit|text|mathcal)\\{((?:[^{}]|\\{[^{}]*\\})*)\\}(${BARE_SUB_SUP}))`,
+    // 4. \theta, \rho_0, \int\limits_{r_{min}}^{\infty}, \m_0, etc.
+    `(\\\\([A-Za-z]+)(${BARE_SUB_SUP}))`,
+  ].join("|"),
+  "g",
+);
+
+function renderDescriptionKatex(tex: string, fallbackRaw: string, displayMode: boolean): string {
+  const cleaned = tex.trim();
+  if (!cleaned) return escapeHtml(fallbackRaw);
+  try {
+    const rendered = katex.renderToString(cleaned, {
+      displayMode,
+      throwOnError: false,
+      output: "html",
+    });
+    return displayMode
+      ? `<div class="desc-math-block">${rendered}</div>`
+      : `<span class="desc-math-inline">${rendered}</span>`;
+  } catch {
+    return escapeHtml(fallbackRaw);
+  }
+}
+
+function renderBareLatexInPlainText(segment: string): string {
+  if (!segment.includes("\\")) {
+    return escapeHtml(segment);
+  }
+  let out = "";
+  let lastIndex = 0;
+  const re = new RegExp(BARE_LATEX_RE.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(segment)) !== null) {
+    const [full, fracTex, sqrtTex, accentFull, accentName, accentInner, accentSubSup, symFull, symName, symSubSup] =
+      m;
+
+    let latexToRender: string | null = null;
+    if (fracTex) {
+      latexToRender = fracTex;
+    } else if (sqrtTex) {
+      latexToRender = sqrtTex;
+    } else if (accentFull && accentName !== undefined && accentInner !== undefined) {
+      if (accentName in ACCENTS && isValidAccentSymbol(accentName, accentInner)) {
+        const subTail = accentSubSup && /^_[A-Za-z0-9]+$/.test(accentSubSup) ? accentSubSup : "";
+        latexToRender = subTail
+          ? accentToLatex(accentName, accentInner, subTail)
+          : `${accentToLatex(accentName, accentInner, "")}${accentSubSup ?? ""}`;
+      } else {
+        latexToRender = accentFull;
+      }
+    } else if (symFull && symName !== undefined) {
+      const tail = symSubSup ?? "";
+      if (BARE_LATEX_SYMBOLS.has(symName)) {
+        latexToRender =
+          tail && /^_[A-Za-z0-9]+$/.test(tail) && symName in SYMBOLS
+            ? toLatex(symName, tail)
+            : symFull;
+      } else if (tail && /^_[A-Za-z0-9]+$/.test(tail) && isValidSymbol(symName, tail)) {
+        latexToRender = toLatex(symName, tail);
+      }
+    }
+
+    if (latexToRender !== null) {
+      if (m.index > lastIndex) {
+        out += escapeHtml(segment.slice(lastIndex, m.index));
+      }
+      out += renderDescriptionKatex(latexToRender, full, false);
+      lastIndex = re.lastIndex;
+    }
+  }
+  if (lastIndex < segment.length) {
+    out += escapeHtml(segment.slice(lastIndex));
+  }
+  return out;
+}
+
+/**
+ * Render a variable/function description string into HTML with KaTeX support.
+ * Supports display math (`$$...$$`, `\[...\]`), inline math (`$...$`, `\(...\)`),
+ * and bare LaTeX commands (`\theta`, `\rho_0`, `\frac{a}{b}`, `\sqrt{x}`, `\int\limits_{r_{min}}^{\infty}`).
+ */
+export function renderDescriptionWithLatexHtml(description: string): string {
+  if (!description.includes("$") && !description.includes("\\")) {
+    return escapeHtml(description);
+  }
+  let out = "";
+  let lastIndex = 0;
+  const re = new RegExp(DESC_DELIMITED_MATH_RE.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(description)) !== null) {
+    if (m.index > lastIndex) {
+      out += renderBareLatexInPlainText(description.slice(lastIndex, m.index));
+    }
+    const [full, ddTex, bracketTex, dollarTex, parenTex] = m;
+    if (full === "\\$") {
+      out += "$";
+    } else if (ddTex !== undefined || bracketTex !== undefined) {
+      out += renderDescriptionKatex(ddTex ?? bracketTex ?? "", full, true);
+    } else {
+      out += renderDescriptionKatex(dollarTex ?? parenTex ?? "", full, false);
+    }
+    lastIndex = re.lastIndex;
+  }
+  if (lastIndex < description.length) {
+    out += renderBareLatexInPlainText(description.slice(lastIndex));
   }
   return out;
 }
