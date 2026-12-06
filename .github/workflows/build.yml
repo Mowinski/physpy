@@ -85,11 +85,11 @@ jobs:
         run: npm ci
 
       - name: Fetch uv sidecar binary
-        run: |
-          node scripts/fetch-uv.cjs ${{ matrix.args }}
-          if [ "${{ matrix.label }}" = "macos" ]; then
-            node scripts/fetch-uv.cjs --target x86_64-apple-darwin
-          fi
+        run: node scripts/fetch-uv.cjs ${{ matrix.args }}
+
+      - name: Fetch uv sidecar binary (macOS x64)
+        if: matrix.label == 'macos'
+        run: node scripts/fetch-uv.cjs --target x86_64-apple-darwin
 
       - name: Build Tauri bundles
         uses: tauri-apps/tauri-action@v0
