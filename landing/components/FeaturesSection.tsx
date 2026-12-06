@@ -26,17 +26,35 @@ const FEATURE_SCREENSHOTS: Record<
   },
   cells: {
     src: "/images/feature-cells.png",
-    alt: "PhysPy — # %% cells and Variables Drawer",
-    title: "Variables Drawer & # %% Cells",
+    alt: "PhysPy — Isolated cells and Variables Drawer",
+    title: "Variables Drawer & Isolated Cells",
+  },
+  descriptions: {
+    src: "/images/feature-descriptions.png",
+    alt: "PhysPy — Variable & object descriptions",
+    title: "Variables Drawer — Descriptions",
   },
   export: {
     src: "/images/feature-export.png",
     alt: "PhysPy — Inline matplotlib plots & export",
-    title: "Inline Plots & Reports",
+    title: "Inline Plots & LaTeX",
+  },
+  report: {
+    src: "/images/feature-report.png",
+    alt: "PhysPy — Published HTML report preview",
+    title: "physpy-307b4.web.app/r/demo-report",
   },
 };
 
-const SHOT_ORDER = ["ide", "units", "symbolic", "cells", "export"] as const;
+const SHOT_ORDER = [
+  "ide",
+  "units",
+  "symbolic",
+  "cells",
+  "descriptions",
+  "export",
+  "report",
+] as const;
 
 function FeatureVisual({
   type,

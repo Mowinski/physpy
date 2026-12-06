@@ -59,7 +59,15 @@ export interface Translations {
       title: string;
       description: string;
       bullets: string[];
-      visualType: "ide" | "units" | "symbolic" | "cells" | "plots" | "export";
+      visualType:
+        | "ide"
+        | "units"
+        | "symbolic"
+        | "cells"
+        | "descriptions"
+        | "plots"
+        | "export"
+        | "report";
     }>;
   };
   downloadSection: {
@@ -150,7 +158,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       stats: [
         { value: "Live KaTeX", label: "Renderowanie wzorów w edytorze" },
         { value: "pint + Pomiar", label: "Jednostki SI i propagacja błędów" },
-        { value: "# %% export", label: "Izolowane komórki przyjazne dla Git" },
+        { value: "Izolowane komórki", label: "Jawny export między sekcjami" },
       ],
     },
     comparison: {
@@ -244,7 +252,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
         {
           id: "cells",
           tag: "Izolacja & Debug",
-          title: "Komórki # %% z jawnym export i Step Debuggerem",
+          title: "Izolowane komórki z jawnym export i Step Debuggerem",
           description:
             "Każda komórka ma izolowany zasięg zmiennych — pomocnicze obliczenia nie zaśmiecają reszty notatnika. Udostępniasz tylko to, co oznaczysz słowem export.",
           bullets: [
@@ -255,17 +263,43 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
           visualType: "cells",
         },
         {
-          id: "export",
-          tag: "Wykresy & Raporty",
-          title: "Wykresy inline, LaTeX i publikacja jednym kliknięciem",
+          id: "descriptions",
+          tag: "Opisy obiektów",
+          title: "Dodawaj opisy do każdej zmiennej, stałej i obiektu",
           description:
-            "Przypinaj wykresy matplotlib w galerii i porównuj je obok siebie. Gotowe obliczenia wyeksportujesz do jednego pliku HTML lub opublikujesz pod linkiem /r/<id>.",
+            "Kliknij dowolną zmienną lub stałą w panelu Variables i dopisz jej opis fizyczny, jednostkę czy źródło. Opisy synchronizują się z komentarzami w kodzie i trafiają do dokumentacji.",
+          bullets: [
+            "Szybkie dodawanie opisów bezpośrednio w tabeli Variables",
+            "Dwukierunkowa synchronizacja z komentarzami w pliku .ppy",
+            "Czytelne zestawienie parametrów dla współpracowników i promotorów",
+          ],
+          visualType: "descriptions",
+        },
+        {
+          id: "export",
+          tag: "Wykresy & LaTeX",
+          title: "Wykresy inline, Pinned Plots Gallery i edytor LaTeX",
+          description:
+            "Przypinaj wykresy matplotlib w galerii i porównuj je obok siebie w trybie Compare. Obok obliczeń masz wbudowany edytor LaTeX z SyncTeX i podglądem PDF.",
           bullets: [
             "Pinned Plots Gallery z trybem porównania (Compare Mode)",
             "Zintegrowany edytor LaTeX z SyncTeX i podglądem PDF",
-            "Eksport HTML z interaktywnymi blokami kodu i wzorami KaTeX",
+            "Automatyczne formatowanie macierzy, tabel i równań",
           ],
           visualType: "export",
+        },
+        {
+          id: "report",
+          tag: "Raporty HTML w chmurze",
+          title: "Eksportuj i udostępniaj gotowy raport pod linkiem /r/<id>",
+          description:
+            "Jednym kliknięciem wyeksportujesz notatnik do samodzielnego pliku HTML lub opublikujesz go na serwerze PhysPy Cloud — odbiorca otwiera czysty raport w przeglądarce bez instalowania Pythona.",
+          bullets: [
+            "Zwijane bloki kodu, wzory KaTeX i wykresy w jednym widoku",
+            "Publiczny lub prywatny link /r/<id> gotowy do wysłania",
+            "Przełącznik jasnego/ciemnego motywu oraz eksport do druku / PDF",
+          ],
+          visualType: "report",
         },
       ],
     },
@@ -463,7 +497,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       stats: [
         { value: "Live KaTeX", label: "Real-time math rendering in editor" },
         { value: "pint + Pomiar", label: "SI units & Gaussian error propagation" },
-        { value: "# %% export", label: "Isolated, Git-friendly notebook cells" },
+        { value: "Isolated cells", label: "Explicit export across sections" },
       ],
     },
     comparison: {
@@ -557,7 +591,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
         {
           id: "cells",
           tag: "Isolation & Debug",
-          title: "# %% cells with explicit export and Step Debugger",
+          title: "Isolated cells with explicit export and Step Debugger",
           description:
             "Each cell runs in an isolated scope so helper variables never pollute downstream calculations. Share only what you explicitly mark with export.",
           bullets: [
@@ -568,17 +602,43 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
           visualType: "cells",
         },
         {
-          id: "export",
-          tag: "Plots & Reports",
-          title: "Inline plots, LaTeX & one-click HTML report publishing",
+          id: "descriptions",
+          tag: "Object Descriptions",
+          title: "Add descriptions to every variable, constant, and object",
           description:
-            "Pin matplotlib charts to the gallery and inspect them side-by-side in Compare Mode. Export standalone HTML files or publish shareable reports at /r/<id>.",
+            "Click any variable or constant in the Variables Drawer to attach a physical meaning, note, or reference. Descriptions stay in sync with your .ppy file comments.",
+          bullets: [
+            "Inline description editor right inside the Variables table",
+            "Two-way sync with source code comments in .ppy",
+            "Clear parameter documentation for teammates and reviewers",
+          ],
+          visualType: "descriptions",
+        },
+        {
+          id: "export",
+          tag: "Plots & LaTeX",
+          title: "Inline plots, Pinned Plots Gallery & LaTeX editor",
+          description:
+            "Pin matplotlib charts to the gallery and inspect them side-by-side in Compare Mode. Author papers alongside calculations with built-in LaTeX, SyncTeX, and PDF preview.",
           bullets: [
             "Pinned Plots Gallery with side-by-side Compare Mode",
             "Integrated LaTeX editor with SyncTeX and PDF viewer",
-            "Single-file HTML export with KaTeX math & collapsible code",
+            "Clean formatting for matrices, tables, and equations",
           ],
           visualType: "export",
+        },
+        {
+          id: "report",
+          tag: "Cloud HTML Reports",
+          title: "Export & share interactive HTML reports at /r/<id>",
+          description:
+            "Export a standalone HTML file or publish directly to PhysPy Cloud in one click — anyone can inspect your formulas, plots, and results in a browser without installing Python.",
+          bullets: [
+            "Collapsible code blocks, KaTeX equations, and embedded plots",
+            "Shareable /r/<id> link ready for teammates or students",
+            "Built-in dark/light theme toggle and print-to-PDF support",
+          ],
+          visualType: "report",
         },
       ],
     },
