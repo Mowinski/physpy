@@ -87,6 +87,69 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
   deps.attachDialogLightDismiss(publishCloudDialog);
 
   let pendingCloudReport: PendingCloudReport | null = null;
+  let isCloudBusy = false;
+  let isRefreshingReports = false;
+
+  function createSpinner(label: string, small = false): HTMLProgressElement {
+    const prog = document.createElement("progress");
+    prog.className = small ? "loading-spinner loading-spinner-sm" : "loading-spinner";
+    prog.setAttribute("aria-label", label);
+    return prog;
+  }
+
+  function setButtonLoading(
+    btn: HTMLButtonElement,
+    loading: boolean,
+    loadingText: string,
+    idleText: string,
+  ) {
+    btn.textContent = "";
+    if (loading) {
+      btn.classList.add("is-loading");
+      btn.append(createSpinner(loadingText, true), document.createTextNode(loadingText));
+    } else {
+      btn.classList.remove("is-loading");
+      btn.textContent = idleText;
+    }
+  }
+
+  function setPublishDialogBusy(busy: boolean) {
+    isCloudBusy = busy;
+    publishCloudDialog.dataset.busy = busy ? "true" : "false";
+    publishCloudDialog.setAttribute("aria-busy", String(busy));
+    publishCloudDialog.classList.toggle("is-busy", busy);
+
+    // Lock/unlock all interactive controls inside the dialog so no concurrent action or close can fire
+    publishCloudDialog
+      .querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")
+      .forEach((el) => {
+        if (el === cloudResultUrl) return; // keep readonly URL copyable when idle
+        el.disabled = busy;
+      });
+    publishCloudDialog.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {
+      a.classList.toggle("is-disabled", busy);
+      if (busy) {
+        a.setAttribute("aria-disabled", "true");
+        a.tabIndex = -1;
+      } else {
+        a.removeAttribute("aria-disabled");
+        a.removeAttribute("tabindex");
+      }
+    });
+  }
+
+  // Block Escape / Enter / Space while publishing or authenticating
+  publishCloudDialog.addEventListener("cancel", (e) => {
+    if (isCloudBusy) {
+      e.preventDefault();
+    }
+  });
+  publishCloudDialog.addEventListener("keydown", (e) => {
+    if (isCloudBusy && (e.key === "Escape" || e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
 
   function openExportHtmlDialog() {
     const tab = deps.getActiveTab();
@@ -327,12 +390,33 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
     }
   }
 
-  async function refreshCloudReportsList() {
+  async function refreshCloudReportsList(force = false) {
     if (!getCurrentCloudUser()) return;
-    cloudQuotaText.textContent = "Loading reports…";
+    if (isRefreshingReports && !force) return;
+    isRefreshingReports = true;
+    btnCloudRefresh.disabled = true;
+    setButtonLoading(btnCloudRefresh, true, "Loading…", "Refresh");
+
+    cloudQuotaText.textContent = "";
+    cloudQuotaText.classList.add("is-loading");
+    cloudQuotaText.append(
+      createSpinner("Loading reports", true),
+      document.createTextNode("Loading reports…"),
+    );
+
+    cloudReportsList.textContent = "";
+    const loadingBox = document.createElement("div");
+    loadingBox.className = "cloud-loading-state";
+    loadingBox.append(createSpinner("Loading published reports"));
+    const loadingText = document.createElement("span");
+    loadingText.textContent = "Loading published reports…";
+    loadingBox.append(loadingText);
+    cloudReportsList.append(loadingBox);
+
     setCloudPublishError(null);
     try {
       const res = await listMyPublishedReports();
+      cloudQuotaText.classList.remove("is-loading");
       cloudQuotaText.textContent = `Plan: ${res.plan.toUpperCase()} · ${res.reportsCount} / ${res.maxReports} reports`;
       cloudReportsList.innerHTML = "";
       if (res.reports.length === 0) {
@@ -365,7 +449,9 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
         copyBtn.type = "button";
         copyBtn.className = "export-link-btn";
         copyBtn.textContent = "Copy";
+        copyBtn.disabled = isCloudBusy;
         copyBtn.addEventListener("click", async () => {
+          if (isCloudBusy) return;
           await navigator.clipboard.writeText(item.url);
           copyBtn.textContent = "Copied!";
           setTimeout(() => {
@@ -379,8 +465,13 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
         openLink.rel = "noopener noreferrer";
         openLink.className = "export-link-btn";
         openLink.textContent = "Open";
+        if (isCloudBusy) {
+          openLink.classList.add("is-disabled");
+          openLink.setAttribute("aria-disabled", "true");
+        }
         openLink.addEventListener("click", (e) => {
           e.preventDefault();
+          if (isCloudBusy) return;
           void backend.openExternalUrl(item.url);
         });
 
@@ -389,14 +480,19 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
         delBtn.className = "export-link-btn";
         delBtn.style.color = "#f87171";
         delBtn.textContent = "Delete";
+        delBtn.disabled = isCloudBusy;
         delBtn.addEventListener("click", async () => {
-          delBtn.disabled = true;
+          if (isCloudBusy) return;
+          setPublishDialogBusy(true);
+          setButtonLoading(delBtn, true, "Deleting…", "Delete");
           try {
             await deletePublishedReport(item.reportId);
-            await refreshCloudReportsList();
+            await refreshCloudReportsList(true);
           } catch (err) {
             setCloudPublishError(`Delete failed: ${String(err)}`);
-            delBtn.disabled = false;
+            setButtonLoading(delBtn, false, "Deleting…", "Delete");
+          } finally {
+            setPublishDialogBusy(false);
           }
         });
 
@@ -409,8 +505,14 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
         cloudReportsList.appendChild(row);
       }
     } catch (err) {
+      cloudQuotaText.classList.remove("is-loading");
       cloudQuotaText.textContent = "Could not load reports";
+      cloudReportsList.innerHTML = `<div class="cloud-reports-empty">Could not load reports.</div>`;
       setCloudPublishError(err instanceof Error ? err.message : String(err));
+    } finally {
+      isRefreshingReports = false;
+      setButtonLoading(btnCloudRefresh, false, "Loading…", "Refresh");
+      btnCloudRefresh.disabled = isCloudBusy;
     }
   }
 
@@ -427,11 +529,18 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
   async function refreshSettingsCloudStatus() {
     const user = getCurrentCloudUser();
     if (!user) return;
-    cfgCloudUserInfo.textContent = `${user.email || user.uid} · Loading quota…`;
+    cfgCloudUserInfo.textContent = "";
+    cfgCloudUserInfo.classList.add("is-loading");
+    cfgCloudUserInfo.append(
+      createSpinner("Loading quota", true),
+      document.createTextNode(`${user.email || user.uid} · Loading quota…`),
+    );
     try {
       const st = await getCloudAccountStatus();
+      cfgCloudUserInfo.classList.remove("is-loading");
       cfgCloudUserInfo.textContent = `${st.email || st.uid} · ${st.plan.toUpperCase()} (${st.aiRequestsToday}/${st.aiDailyLimit} AI today)`;
     } catch {
+      cfgCloudUserInfo.classList.remove("is-loading");
       cfgCloudUserInfo.textContent = `${user.email || user.uid} · Signed in`;
     }
   }
@@ -443,13 +552,17 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
   btnCfgCloudSignin.addEventListener("click", async () => {
     cfgCloudAuthError.hidden = true;
     btnCfgCloudSignin.disabled = true;
+    btnCfgCloudSignup.disabled = true;
+    setButtonLoading(btnCfgCloudSignin, true, "Signing in…", "Sign In");
     try {
       await signInCloud(cfgCloudEmailInput.value.trim(), cfgCloudPasswordInput.value);
     } catch (err) {
       cfgCloudAuthError.hidden = false;
       cfgCloudAuthError.textContent = err instanceof Error ? err.message : String(err);
     } finally {
+      setButtonLoading(btnCfgCloudSignin, false, "Signing in…", "Sign In");
       btnCfgCloudSignin.disabled = false;
+      btnCfgCloudSignup.disabled = false;
     }
   });
 
@@ -462,19 +575,30 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
       cfgCloudAuthError.textContent = "Enter a valid email and a password of at least 6 characters.";
       return;
     }
+    btnCfgCloudSignin.disabled = true;
     btnCfgCloudSignup.disabled = true;
+    setButtonLoading(btnCfgCloudSignup, true, "Creating…", "Create Account");
     try {
       await signUpCloud(email, password);
     } catch (err) {
       cfgCloudAuthError.hidden = false;
       cfgCloudAuthError.textContent = err instanceof Error ? err.message : String(err);
     } finally {
+      setButtonLoading(btnCfgCloudSignup, false, "Creating…", "Create Account");
+      btnCfgCloudSignin.disabled = false;
       btnCfgCloudSignup.disabled = false;
     }
   });
 
   btnCfgCloudSignout.addEventListener("click", async () => {
-    await signOutCloud();
+    btnCfgCloudSignout.disabled = true;
+    setButtonLoading(btnCfgCloudSignout, true, "Signing out…", "Sign Out");
+    try {
+      await signOutCloud();
+    } finally {
+      setButtonLoading(btnCfgCloudSignout, false, "Signing out…", "Sign Out");
+      btnCfgCloudSignout.disabled = false;
+    }
   });
 
   onCloudAuthChange((user) => {
@@ -509,31 +633,39 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
     cloudResultBox.hidden = true;
     setCloudAuthError(null);
     setCloudPublishError(null);
-    btnCloudPublishNow.disabled = false;
-    btnCloudPublishNow.textContent = "Publish Current Report";
+    setPublishDialogBusy(false);
+    setButtonLoading(btnCloudPublishNow, false, "Publishing…", "Publish Current Report");
     publishCloudDialog.showModal();
     if (getCurrentCloudUser()) {
       void refreshCloudReportsList();
     }
   });
 
-  btnCloudCloseAuth.addEventListener("click", () => publishCloudDialog.close());
-  btnCloudClose.addEventListener("click", () => publishCloudDialog.close());
+  btnCloudCloseAuth.addEventListener("click", () => {
+    if (!isCloudBusy) publishCloudDialog.close();
+  });
+  btnCloudClose.addEventListener("click", () => {
+    if (!isCloudBusy) publishCloudDialog.close();
+  });
 
   cloudAuthForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isCloudBusy) return;
     setCloudAuthError(null);
-    btnCloudSignin.disabled = true;
+    setPublishDialogBusy(true);
+    setButtonLoading(btnCloudSignin, true, "Signing in…", "Sign In");
     try {
       await signInCloud(cloudAuthEmail.value.trim(), cloudAuthPassword.value);
     } catch (err) {
       setCloudAuthError(err instanceof Error ? err.message : String(err));
     } finally {
-      btnCloudSignin.disabled = false;
+      setButtonLoading(btnCloudSignin, false, "Signing in…", "Sign In");
+      setPublishDialogBusy(false);
     }
   });
 
   btnCloudSignup.addEventListener("click", async () => {
+    if (isCloudBusy) return;
     setCloudAuthError(null);
     const email = cloudAuthEmail.value.trim();
     const password = cloudAuthPassword.value;
@@ -541,26 +673,37 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
       setCloudAuthError("Enter a valid email and a password of at least 6 characters.");
       return;
     }
-    btnCloudSignup.disabled = true;
+    setPublishDialogBusy(true);
+    setButtonLoading(btnCloudSignup, true, "Creating…", "Create Account");
     try {
       await signUpCloud(email, password);
     } catch (err) {
       setCloudAuthError(err instanceof Error ? err.message : String(err));
     } finally {
-      btnCloudSignup.disabled = false;
+      setButtonLoading(btnCloudSignup, false, "Creating…", "Create Account");
+      setPublishDialogBusy(false);
     }
   });
 
   btnCloudSignout.addEventListener("click", async () => {
-    await signOutCloud();
+    if (isCloudBusy) return;
+    setPublishDialogBusy(true);
+    setButtonLoading(btnCloudSignout, true, "Signing out…", "Sign Out");
+    try {
+      await signOutCloud();
+    } finally {
+      setButtonLoading(btnCloudSignout, false, "Signing out…", "Sign Out");
+      setPublishDialogBusy(false);
+    }
   });
 
   btnCloudRefresh.addEventListener("click", () => {
+    if (isCloudBusy) return;
     void refreshCloudReportsList();
   });
 
   btnCloudCopyUrl.addEventListener("click", async () => {
-    if (!cloudResultUrl.value) return;
+    if (isCloudBusy || !cloudResultUrl.value) return;
     await navigator.clipboard.writeText(cloudResultUrl.value);
     btnCloudCopyUrl.textContent = "Copied!";
     setTimeout(() => {
@@ -570,28 +713,28 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
 
   cloudResultOpen.addEventListener("click", (e) => {
     e.preventDefault();
-    if (cloudResultUrl.value) {
+    if (!isCloudBusy && cloudResultUrl.value) {
       void backend.openExternalUrl(cloudResultUrl.value);
     }
   });
 
   btnCloudPublishNow.addEventListener("click", async () => {
-    if (!pendingCloudReport) return;
+    if (!pendingCloudReport || isCloudBusy) return;
     setCloudPublishError(null);
-    btnCloudPublishNow.disabled = true;
-    btnCloudPublishNow.textContent = "Publishing…";
+    setPublishDialogBusy(true);
+    setButtonLoading(btnCloudPublishNow, true, "Publishing…", "Publish Current Report");
     try {
       const res = await publishHtmlReport(pendingCloudReport);
       cloudResultUrl.value = res.url;
       cloudResultOpen.href = res.url;
       cloudResultBox.hidden = false;
       deps.setStatus(`Published report online: ${res.url}`);
-      await refreshCloudReportsList();
+      await refreshCloudReportsList(true);
     } catch (err) {
       setCloudPublishError(err instanceof Error ? err.message : String(err));
     } finally {
-      btnCloudPublishNow.disabled = false;
-      btnCloudPublishNow.textContent = "Publish Current Report";
+      setButtonLoading(btnCloudPublishNow, false, "Publishing…", "Publish Current Report");
+      setPublishDialogBusy(false);
     }
   });
 

@@ -441,7 +441,7 @@ function attachDialogLightDismiss(dialog: HTMLDialogElement) {
     pressedOutside = outside(e);
   });
   dialog.addEventListener("pointerup", (e) => {
-    if (pressedOutside && outside(e)) dialog.close();
+    if (pressedOutside && outside(e) && dialog.dataset.busy !== "true") dialog.close();
   });
 }
 
