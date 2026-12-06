@@ -55,7 +55,7 @@ export function HeroVideoDemo() {
         <div className="bg-[#070b14]">
           <video
             ref={videoRef}
-            src="/videos/physpy-demo.webm"
+            src="/videos/physpy-demo.webm?v=2"
             poster="/images/physpy-ide.png"
             autoPlay
             muted
