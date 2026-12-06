@@ -10,8 +10,8 @@ const FEATURE_SCREENSHOTS: Record<
   { src: string; alt: string; title: string }
 > = {
   ide: {
-    src: "/images/physpy-ide.png",
-    alt: "PhysPy Desktop IDE — KaTeX & CodeMirror",
+    src: "/images/feature-ide.png",
+    alt: "PhysPy Desktop IDE — KaTeX, Outline & Generated Python",
     title: "PhysPy Desktop IDE",
   },
   units: {
@@ -91,7 +91,7 @@ function FeatureVisual({
           alt={shot.alt}
           width={1200}
           height={720}
-          className="h-auto w-full object-cover transition duration-300 group-hover:scale-[1.015]"
+          className="aspect-[16/10] w-full object-cover object-top transition duration-300 group-hover:scale-[1.015]"
         />
       </div>
     </button>
