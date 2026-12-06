@@ -121,8 +121,23 @@ describe("DOM & Editor Controllers (jsdom)", () => {
         "cannot reassign constant 'ρ_0'",
       );
 
-      // Check unit literal highlight
-      expect(host.querySelector(".cm-unit-literal")).not.toBeNull();
+      // Check unit literal pill widget (brackets concealed, superscript formatted)
+      const unitBadge = host.querySelector(".cm-unit-badge");
+      expect(unitBadge).not.toBeNull();
+      expect(unitBadge?.classList.contains("cm-unit-literal")).toBe(true);
+      expect(unitBadge?.textContent).toBe("kg/m3");
+      expect(unitBadge?.querySelector("sup.cm-unit-sup")?.textContent).toBe("3");
+      expect(unitBadge?.getAttribute("title")).toBe("[kg/m^3]");
+
+      // Moving cursor into `[kg/m^3]` reveals raw editable unit with `.cm-unit-editing`
+      const unitIdx = view.state.doc.toString().indexOf("[kg/m^3]");
+      view.dispatch({ selection: { anchor: unitIdx + 2 } });
+      expect(host.querySelector(".cm-unit-badge")).toBeNull();
+      expect(host.querySelector(".cm-unit-editing")).not.toBeNull();
+
+      // Moving cursor back out restores the concealed unit pill
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      expect(host.querySelector(".cm-unit-badge")?.textContent).toBe("kg/m3");
 
       // Check matrix KaTeX widget
       expect(host.querySelector(".cm-math-matrix")).not.toBeNull();

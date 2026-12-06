@@ -14,7 +14,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { ACCENT_ALT, replaceSymbolsInIdent } from "./symbols";
+import { ACCENT_ALT, SYMBOL_TAIL_SOURCE, replaceSymbolsInIdent } from "./symbols";
 import { scanIdentifiers } from "../refactor";
 
 export interface ConstLocation {
@@ -65,15 +65,12 @@ interface DecoEntry {
 }
 
 const KW_RE = /^(\s*)((?:export\s+const|const\s+export|export\s+struct|export|const|struct))\b/;
-const ACCENT_CALL_PAT = `\\\\(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}`;
-const TAIL_PAT = `(?:_${ACCENT_CALL_PAT}|[A-Za-z0-9]|_(?!\\\\))*`;
-const IDENT_PATTERN = `(?:\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${TAIL_PAT}|[A-Za-z_]\\w*)`;
+const IDENT_PATTERN = `(?:\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${SYMBOL_TAIL_SOURCE}|[A-Za-z_]\\w*)`;
 const ASSIGN_LINE_RE = new RegExp(
   `^(\\s*)(?:(export\\s+const|const\\s+export|export|const)\\s+)?(${IDENT_PATTERN}(?:\\s*,\\s*${IDENT_PATTERN})*)\\s*(\\+=|-=|\\*=|\\/=|%=|\\*\\*=|//=|=(?!=))`,
 );
 const BARE_CONST_RE = /^\s*(?:export\s+const|const\s+export|const)\b([^=]*)$/;
 const DEL_OR_FOR_RE = new RegExp(`^\\s*(?:del|for)\\s+(${IDENT_PATTERN})\\b`);
-const UNIT_LITERAL_RE = /(?:(?<=\d)|(?<=->))\s*(\[[^[\]\n]+\])/g;
 
 function buildConstDecorations(view: EditorView): DecorationSet {
   const entries: DecoEntry[] = [];
@@ -96,19 +93,6 @@ function buildConstDecorations(view: EditorView): DecorationSet {
         from: kwStart,
         to: kwEnd,
         deco: Decoration.mark({ class: "cm-physpy-keyword" }),
-      });
-    }
-
-    // 1b. Highlight physical unit literals `NUMBER [unit]`
-    for (const um of codeOnly.matchAll(UNIT_LITERAL_RE)) {
-      const bracketText = um[1];
-      const bracketOffset = um.index! + (um[0].length - bracketText.length);
-      const uStart = line.from + bracketOffset;
-      const uEnd = uStart + bracketText.length;
-      entries.push({
-        from: uStart,
-        to: uEnd,
-        deco: Decoration.mark({ class: "cm-unit-literal" }),
       });
     }
 

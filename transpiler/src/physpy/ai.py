@@ -38,7 +38,7 @@ Respond clearly in the same language as the user's message using Markdown, KaTeX
 PhysPy language reference:
 - Physical units are bracket literals after numbers: `g = 9.81 [m/s^2]`, `r = 220 [\\Omega]`, unit conversion uses `expr -> [unit]`.
 - Built-in CODATA/SI constants use `\\const{name}` (e.g. `\\const{g}`, `\\const{c}`, `\\const{h}`, `\\const{hbar}`, `\\const{k_B}`, `\\const{N_A}`, `\\const{R}`, `\\const{e}`, `\\const{m_e}`, `\\const{m_p}`, `\\const{G}`, `\\const{eps_0}`, `\\const{mu_0}`, `\\const{sigma}`, `\\const{atm}`).
-- Measurements with uncertainty: `Pomiar(val, u)` with automatic uncertainty propagation (`+`, `-`, `*`, `/`) and `.to('unit')` / `-> [unit]`.
+- Measurements with uncertainty: `9.885(33) [mm]` or `Pomiar(val, u)` with correlated first-order Gaussian uncertainty propagation (`+`, `-`, `*`, `/`, `^`, `np.sqrt`, `np.sin`, `np.cos`, etc.) and `.to('unit')` / `-> [unit]`. Prints in GUM concise notation (`9.24(6) cm³`) by default; use `f"{x:+-}"` or `f"{x:pm}"` for `±` notation.
 - Data structures: `struct Nazwa:` creates a `@dataclass` with optional unit enforcement `pole: [jednostka]`.
 - Greek letters, accents, and primes: `\\alpha`, `\\rho_0`, `\\Delta_T`, `\\bar{x}`, `\\hat{p}`, `\\vec{v}`, `\\dot{q}`, `\\ddot{q}`, `\\tilde{y}`, `\\prime{x}`, `\\dprime{x}`, imaginary unit `\\i`.
 - Matrices: `M = mat[1, 2; 3, 4]`, percentages `5%` (`0.05`), powers `x^2`, space-grouped numbers `1 000 000`, implicit multiplication `2\\pi r`, pipe operator `x |> fn`.

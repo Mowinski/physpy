@@ -278,6 +278,8 @@ const LATEX_SNIPPETS: LatexSnippetSpec[] = [
   { label: "\\approx", detail: "Approximately equal ≈", insert: "\\approx", type: "variable" },
 ];
 
+const LATEX_SNIPPET_LABELS = new Set(LATEX_SNIPPETS.map((s) => s.label));
+
 const LATEX_COMPLETIONS: Completion[] = [
   ...LATEX_SNIPPETS.map((s): Completion => ({
     label: s.label,
@@ -291,11 +293,13 @@ const LATEX_COMPLETIONS: Completion[] = [
       });
     },
   })),
-  ...Object.entries(SYMBOLS).map(([name, char]): Completion => ({
-    label: `\\${name}`,
-    detail: char,
-    type: "variable",
-  })),
+  ...Object.entries(SYMBOLS)
+    .filter(([name]) => !LATEX_SNIPPET_LABELS.has(`\\${name}`))
+    .map(([name, char]): Completion => ({
+      label: `\\${name}`,
+      detail: char,
+      type: "variable",
+    })),
 ];
 
 function latexCompletionSource(ctx: CompletionContext): CompletionResult | null {

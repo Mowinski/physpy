@@ -15,7 +15,7 @@ from .percentages import rewrite_percentages
 from .pipe import PipeTransformer, rewrite_pipe_tokens
 from .plotting import rewrite_plots
 from .power import rewrite_powers
-from .structs import rewrite_structs
+from .structs import rewrite_measurements, rewrite_structs
 from .symbols import rewrite_symbols
 from .tables import rewrite_tables
 from .units import rewrite_units
@@ -30,6 +30,7 @@ SOURCE_PASSES: list[Callable[[str], str]] = [
     rewrite_exports,
     rewrite_plots,
     rewrite_tables,
+    rewrite_measurements,
     rewrite_units,
     rewrite_matrix_literals,
     rewrite_percentages,

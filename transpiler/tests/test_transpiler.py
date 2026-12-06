@@ -63,6 +63,12 @@ def test_identifiers_are_valid_and_unique():
         assert unicodedata.normalize("NFKC", ident) == ident
 
 
+def test_nabla_symbol_transpiles_to_valid_identifier():
+    assert transpile("\\nabla = 1\n\\nabla_V = \\nabla + 2") == "nabla = 1\nnabla_V = nabla + 2"
+    assert transpile("const \\nabla_\\theta = 3\n\\Delta_\\phi = \\nabla_\\theta + 1") == "nabla_θ = 3\nΔ_φ = nabla_θ + 1"
+    assert transpile("\\vec{\\nabla} = [1, 2]") == f"{unicodedata.normalize('NFKC', 'nabla\u20d7')} = [1, 2]"
+
+
 def test_pipe_operator():
     assert transpile("y = x |> f |> g") == "y = g(f(x))"
     assert transpile("y = a + b |> str") == "y = str(a + b)"

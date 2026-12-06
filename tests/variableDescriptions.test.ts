@@ -96,4 +96,73 @@ describe("variableDescriptions", () => {
     expect(varNameToLatex("u_T")).toBe("u_{T}");
     expect(varNameToLatex("temperature")).toBeNull();
   });
+
+  it("extracts descriptions for functions, async functions, classes, and structs from inline, above, body comments, and docstrings", () => {
+    const src = [
+      "export def compute_integral(b):",
+      "    # Calculate $\\theta = \\pi - 2 b \\int\\limits_{r_{min}}^{\\infty} dr$",
+      "",
+      "    f_root = lambda r: r - b",
+      "    return f_root(1.0)",
+      "",
+      "# opis nad funkcją",
+      "def helper(x=1):",
+      "    return x * 2",
+      "",
+      "export async def fetch_data(url):  # pobierz dane z sieci",
+      "    return url",
+      "",
+      "def with_doc(x):",
+      '    r"""Oblicza $\\sin(x)$"""',
+      "    return x",
+      "",
+      "export struct WynikiPret:  # wyniki pomiarów pręta",
+      "    a: [mm]",
+    ].join("\n");
+
+    const map = extractVariableDescriptions(src);
+    expect(map.get("compute_integral")).toBe(
+      "Calculate $\\theta = \\pi - 2 b \\int\\limits_{r_{min}}^{\\infty} dr$",
+    );
+    expect(map.get("f_root")).toBeUndefined();
+    expect(map.get("helper")).toBe("opis nad funkcją");
+    expect(map.get("fetch_data")).toBe("pobierz dane z sieci");
+    expect(map.get("with_doc")).toBe("Oblicza $\\sin(x)$");
+    expect(map.get("WynikiPret")).toBe("wyniki pomiarów pręta");
+  });
+
+  it("adds, updates, and clears descriptions on function and struct definitions", () => {
+    const src = [
+      "export def compute_integral(b):",
+      "    # stary opis",
+      "    return b",
+      "",
+      "def no_desc(x):",
+      "    return x",
+      "",
+      "export def inline_fn(x):  # stary inline",
+      "    return x",
+    ].join("\n");
+
+    // 1. Update leading body comment in-place without duplicating
+    const updBody = updateVariableDescriptionInSource(src, "compute_integral", "Calculate $\\theta = \\pi$");
+    expect(updBody.changed).toBe(true);
+    expect(updBody.updated).toContain("export def compute_integral(b):\n    # Calculate $\\theta = \\pi$\n    return b");
+
+    // 2. Add description to a function with no existing comment
+    const addFn = updateVariableDescriptionInSource(updBody.updated, "no_desc", "nowy opis funkcji");
+    expect(addFn.changed).toBe(true);
+    expect(addFn.updated).toContain("def no_desc(x):  # nowy opis funkcji");
+
+    // 3. Edit inline comment on a function
+    const editInline = updateVariableDescriptionInSource(addFn.updated, "inline_fn", "nowy inline");
+    expect(editInline.changed).toBe(true);
+    expect(editInline.updated).toContain("export def inline_fn(x):  # nowy inline");
+
+    // 4. Clear body comment from function
+    const clearBody = updateVariableDescriptionInSource(editInline.updated, "compute_integral", "");
+    expect(clearBody.changed).toBe(true);
+    expect(clearBody.updated).not.toContain("Calculate $\\theta = \\pi$");
+    expect(extractVariableDescriptions(clearBody.updated).get("compute_integral")).toBeUndefined();
+  });
 });
