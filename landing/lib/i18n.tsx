@@ -175,9 +175,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
           caption: "Automatyczna analiza wymiarowa i konwersja -> [kPa]",
           asciiLines: [
             "export const \\rho_0 = 1000.0 [kg/m^3]",
-            "export const g = \\const{g}",
             "h = 12.5 [m]",
-            "p = (\\rho_0 * g * h) -> [kPa]",
+            "p = (\\rho_0 * \\const{g} * h) -> [kPa]",
             "print(f'p = {p:.2f}')",
           ],
         },
@@ -516,9 +515,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
           caption: "Automatic dimensional analysis and -> [kPa] conversion",
           asciiLines: [
             "export const \\rho_0 = 1000.0 [kg/m^3]",
-            "export const g = \\const{g}",
             "h = 12.5 [m]",
-            "p = (\\rho_0 * g * h) -> [kPa]",
+            "p = (\\rho_0 * \\const{g} * h) -> [kPa]",
             "print(f'p = {p:.2f}')",
           ],
         },
