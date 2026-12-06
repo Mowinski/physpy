@@ -1,4 +1,4 @@
-import { ACCENT_ALT } from "./editor/symbols";
+import { ACCENT_ALT, SYMBOL_TAIL_SOURCE } from "./editor/symbols";
 
 export interface IdentOccurrence {
   start: number;
@@ -53,9 +53,7 @@ const KEYWORDS = new Set([
 ]);
 
 const STRING_PREFIX_RE = /^([rbuft]{0,2})('''|"""|'|")/i;
-const ACCENT_CALL_SOURCE = `\\\\(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}`;
-const TAIL_SOURCE = `(?:_${ACCENT_CALL_SOURCE}|[A-Za-z0-9]|_(?!\\\\))*`;
-const LATEX_IDENT_SOURCE = `\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${TAIL_SOURCE}`;
+const LATEX_IDENT_SOURCE = `\\\\(?:(?:${ACCENT_ALT})\\{(?:\\\\[A-Za-z]+\\w*|[A-Za-z_]\\w*)\\}|[A-Za-z]+)${SYMBOL_TAIL_SOURCE}`;
 const LATEX_IDENT_RE = new RegExp(`^${LATEX_IDENT_SOURCE}`);
 const PLAIN_IDENT_SOURCE = `[A-Za-z_]\\w*(?:${LATEX_IDENT_SOURCE}\\w*)*`;
 const PLAIN_IDENT_RE = new RegExp(`^${PLAIN_IDENT_SOURCE}`);
@@ -337,8 +335,8 @@ export function findVariableDefinition(
     const lineEndIdx = src.indexOf("\n", afterStart);
     const afterOnLine = src.slice(afterStart, lineEndIdx === -1 ? src.length : lineEndIdx);
 
-    // `def name` or `class name` or `export def name`
-    if (/(?:^|[ \t;])(?:export[ \t]+)?(?:def|class)[ \t]+$/.test(beforeOnLine)) {
+    // `def name`, `async def name`, `class name`, `struct name` (with optional `export`)
+    if (/(?:^|[ \t;])(?:export[ \t]+)?(?:async[ \t]+def|def|class|struct)[ \t]+$/.test(beforeOnLine)) {
       return occ;
     }
     // `for name in ...` or `for a, name in ...`

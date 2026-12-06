@@ -148,6 +148,22 @@ export interface LatexCleanResult {
   resolved_target: string;
 }
 
+export interface SynctexInverseResult {
+  texFile: string;
+  line: number;
+  column: number;
+}
+
+export interface SynctexForwardResult {
+  page: number;
+  x: number;
+  y: number;
+  h: number;
+  v: number;
+  width: number;
+  height: number;
+}
+
 export interface AiAssistResult {
   code: string;
   explanation?: string;
@@ -219,6 +235,7 @@ export interface AppConfig {
   ai_api_key?: string;
   ai_system_prompt?: string;
   constants?: Record<string, number>;
+  keybindings?: Record<string, string>;
   resolved_startup_dir: string;
   global_config_path: string;
   workspace_config_path: string | null;
@@ -291,6 +308,47 @@ export async function setRecentFolders(folders: string[]): Promise<void> {
   } catch (err) {
     console.warn("set_recent_folders failed:", err);
   }
+}
+
+export function onMenuOpenRecentProject(handler: (projectPath: string) => void): void {
+  if (!inTauri) return;
+  void listen<string>("menu-open-recent-project", (event) => {
+    if (event.payload) handler(event.payload);
+  });
+}
+
+export async function setRecentProjects(projects: string[]): Promise<void> {
+  if (!inTauri) return;
+  try {
+    await invoke("set_recent_projects", { projects });
+  } catch (err) {
+    console.warn("set_recent_projects failed:", err);
+  }
+}
+
+export async function pickProjectFile(defaultDir: string | null = null): Promise<string | null> {
+  if (!inTauri) return null;
+  const picked = await open({
+    multiple: false,
+    directory: false,
+    defaultPath: defaultDir ?? undefined,
+    filters: [{ name: "PhysPy Project", extensions: ["physpy-proj"] }],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+export async function pickProjectSavePath(
+  defaultDir: string | null = null,
+  defaultName = "workspace.physpy-proj",
+): Promise<string | null> {
+  if (!inTauri) return null;
+  const baseDir = defaultDir?.trim();
+  const defaultPath = baseDir ? `${baseDir.replace(/[\\/]+$/, "")}/${defaultName}` : defaultName;
+  const picked = await save({
+    defaultPath,
+    filters: [{ name: "PhysPy Project", extensions: ["physpy-proj"] }],
+  });
+  return typeof picked === "string" ? picked : null;
 }
 
 export const runCell = (
@@ -407,6 +465,15 @@ export const renamePath = (from: string, to: string) => invoke<void>("rename_pat
 
 export const deletePath = (path: string) => invoke<void>("delete_path", { path });
 
+export const copyPath = (from: string, toDir: string) =>
+  invoke<string>("copy_path", { from, toDir });
+
+export const movePath = (from: string, toDir: string) =>
+  invoke<string>("move_path", { from, toDir });
+
+export const revealInFolder = (path: string) =>
+  invoke<void>("reveal_in_folder", { path });
+
 export const listPythonInterpreters = (workspaceDir: string | null) =>
   invoke<PythonListResponse>("list_python_interpreters", { workspaceDir });
 
@@ -452,6 +519,28 @@ export async function pickFolder(defaultDir: string | null = null): Promise<stri
   }
   const dir = await open({ multiple: false, directory: true, defaultPath: defaultDir ?? undefined });
   return typeof dir === "string" ? dir : null;
+}
+
+export async function pickWorkspaceFolders(defaultDir: string | null = null): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: true,
+    defaultPath: defaultDir ?? undefined,
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  return typeof picked === "string" ? [picked] : [];
+}
+
+export async function pickWorkspaceFiles(defaultDir: string | null = null): Promise<string[]> {
+  if (!inTauri) return [];
+  const picked = await open({
+    multiple: true,
+    directory: false,
+    defaultPath: defaultDir ?? undefined,
+  });
+  if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+  return typeof picked === "string" ? [picked] : [];
 }
 
 export async function pickContextFiles(): Promise<string[]> {
@@ -635,6 +724,38 @@ export const cleanLatex = (
     outputName: outputName?.trim() || null,
   });
 
+export const synctexInverseSearch = (
+  pdfPath: string,
+  page: number,
+  x: number,
+  y: number,
+  baseDir?: string | null,
+) =>
+  invoke<SynctexInverseResult | null>("synctex_inverse_search", {
+    pdfPath,
+    page,
+    x,
+    y,
+    baseDir: baseDir ?? null,
+  });
+
+export const synctexForwardSearch = (
+  pdfPath: string,
+  texFile: string,
+  line: number,
+  column?: number,
+  pageHint?: number,
+  baseDir?: string | null,
+) =>
+  invoke<SynctexForwardResult | null>("synctex_forward_search", {
+    pdfPath,
+    texFile,
+    line,
+    column: column ?? null,
+    pageHint: pageHint ?? null,
+    baseDir: baseDir ?? null,
+  });
+
 export async function pickLatexTargetFile(defaultDir?: string | null): Promise<string | null> {
   const picked = await open({
     multiple: false,
@@ -706,4 +827,37 @@ export async function openExternalUrl(url: string): Promise<void> {
   } else {
     window.open(url, "_blank", "noopener,noreferrer");
   }
+}
+
+export type BackendLogLevel = "error" | "warning" | "info" | "debug";
+
+export async function logMessage(
+  level: BackendLogLevel,
+  source: string,
+  message: string,
+  details?: string,
+): Promise<void> {
+  if (!inTauri) {
+    return;
+  }
+  await invoke<void>("log_message", {
+    level,
+    source,
+    message,
+    details: details ?? null,
+  });
+}
+
+export async function getLogFilePath(): Promise<string | null> {
+  if (!inTauri) {
+    return null;
+  }
+  return invoke<string>("get_log_file_path");
+}
+
+export async function getLogLevel(): Promise<string> {
+  if (!inTauri) {
+    return import.meta.env?.PROD ? "info" : "debug";
+  }
+  return invoke<string>("get_log_level");
 }

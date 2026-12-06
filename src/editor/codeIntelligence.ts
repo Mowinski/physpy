@@ -9,6 +9,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import katex from "katex";
+import { renderDescriptionWithLatexHtml } from "../markdownLatex";
 import { findVariableAtOffset, findVariableOccurrences } from "../refactor";
 import { varNameToLatex } from "./symbols";
 
@@ -135,7 +136,7 @@ export function createCodeIntelligenceExtension(
               if (info.description) {
                 const descEl = document.createElement("div");
                 descEl.className = "cm-hover-inspector-desc";
-                descEl.textContent = info.description;
+                descEl.innerHTML = renderDescriptionWithLatexHtml(info.description);
                 dom.append(descEl);
               }
 
@@ -147,7 +148,9 @@ export function createCodeIntelligenceExtension(
               } else {
                 const hintEl = document.createElement("div");
                 hintEl.className = "cm-hover-inspector-hint";
-                hintEl.textContent = "Zmienna lokalna (uruchom komórkę, aby zobaczyć wartość po eksporcie)";
+                hintEl.textContent = info.isExported
+                  ? "Eksportowany symbol (uruchom komórkę, aby zobaczyć wartość)"
+                  : "Zmienna lokalna (uruchom komórkę, aby zobaczyć wartość po eksporcie)";
                 dom.append(hintEl);
               }
 

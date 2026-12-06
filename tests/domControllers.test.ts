@@ -11,6 +11,10 @@ vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
 
 import { CsvEditorController } from "../src/csvEditor";
 import { LatexEditorController } from "../src/latexEditor";
+import { createFileExplorerController } from "../src/ui/fileExplorer";
+import { computeBoxZoomAxesTarget, computeBoxZoomTransform } from "../src/ui/plotGallery";
+import { createTabsManagerController } from "../src/ui/tabsManager";
+import type { TabDoc } from "../src/types";
 import { generateStaticNotebookHtml } from "../src/htmlExport";
 import {
   createEditor,
@@ -117,8 +121,23 @@ describe("DOM & Editor Controllers (jsdom)", () => {
         "cannot reassign constant 'ρ_0'",
       );
 
-      // Check unit literal highlight
-      expect(host.querySelector(".cm-unit-literal")).not.toBeNull();
+      // Check unit literal pill widget (brackets concealed, superscript formatted)
+      const unitBadge = host.querySelector(".cm-unit-badge");
+      expect(unitBadge).not.toBeNull();
+      expect(unitBadge?.classList.contains("cm-unit-literal")).toBe(true);
+      expect(unitBadge?.textContent).toBe("kg/m3");
+      expect(unitBadge?.querySelector("sup.cm-unit-sup")?.textContent).toBe("3");
+      expect(unitBadge?.getAttribute("title")).toBe("[kg/m^3]");
+
+      // Moving cursor into `[kg/m^3]` reveals raw editable unit with `.cm-unit-editing`
+      const unitIdx = view.state.doc.toString().indexOf("[kg/m^3]");
+      view.dispatch({ selection: { anchor: unitIdx + 2 } });
+      expect(host.querySelector(".cm-unit-badge")).toBeNull();
+      expect(host.querySelector(".cm-unit-editing")).not.toBeNull();
+
+      // Moving cursor back out restores the concealed unit pill
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      expect(host.querySelector(".cm-unit-badge")?.textContent).toBe("kg/m3");
 
       // Check matrix KaTeX widget
       expect(host.querySelector(".cm-math-matrix")).not.toBeNull();
@@ -287,7 +306,441 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       // Scroll to offset
       ctrl.scrollToOffset(10);
 
+      // View state persistence across tab loads
+      const vsBefore = ctrl.getViewState();
+      expect(vsBefore.cursorAnchor).toBe(10);
+      expect(vsBefore.cursorHead).toBe(10);
+
+      ctrl.load("\\section{Other}\n", { path: "/workspace/other.tex", dirty: false });
+      expect(ctrl.getViewState().cursorAnchor).toBe(0);
+
+      ctrl.load(texSrc, {
+        path: "/workspace/report.tex",
+        dirty: false,
+        viewState: { ...vsBefore, scrollTop: 240, scrollLeft: 12 },
+      });
+      const vsAfter = ctrl.getViewState();
+      expect(vsAfter.cursorAnchor).toBe(10);
+      expect(vsAfter.cursorHead).toBe(10);
+      expect(vsAfter.scrollTop).toBe(240);
+      expect(vsAfter.scrollLeft).toBe(12);
+
       container.remove();
+    });
+  });
+
+  describe("TabsManagerController view-state preservation", () => {
+    it("saves and restores notebook scroll position, active cell, and cursor selection across tab switches", () => {
+      const tabsListEl = document.createElement("div");
+      const notebookEl = document.createElement("div");
+      const settingsViewEl = document.createElement("div");
+      const csvViewEl = document.createElement("div");
+      const latexViewEl = document.createElement("div");
+      const imageViewEl = document.createElement("div");
+      const pdfViewEl = document.createElement("div");
+      const emptyWorkspaceEl = document.createElement("div");
+      document.body.append(notebookEl);
+
+      const tabs: TabDoc[] = [];
+      let activeTabId = 0;
+      let nextTabId = 1;
+      let currentPath: string | null = null;
+      let dirty = false;
+      let cells: CellState[] = [];
+      let lastFocusedCell: CellState | null = null;
+
+      const loadDocumentIntoCells = (src: string) => {
+        for (const c of cells) c.view.destroy();
+        cells = [];
+        notebookEl.innerHTML = "";
+        const blocks = src.split(/\n---\n/);
+        for (const block of blocks) {
+          const card = document.createElement("div");
+          const editorHost = document.createElement("div");
+          card.append(editorHost);
+          notebookEl.append(card);
+          const view = createEditor({ parent: editorHost, doc: block, isCode: true });
+          cells.push({
+            id: cells.length + 1,
+            kind: "code",
+            title: "",
+            el: card,
+            view,
+            collapseMode: "expanded",
+            mdEditing: false,
+          } as unknown as CellState);
+        }
+      };
+
+      const tabsCtrl = createTabsManagerController({
+        getTabs: () => tabs,
+        getActiveTabId: () => activeTabId,
+        setActiveTabId: (id) => { activeTabId = id; },
+        allocTabId: () => nextTabId++,
+        getCurrentPath: () => currentPath,
+        setCurrentPath: (p) => { currentPath = p; },
+        getDirty: () => dirty,
+        setDirty: (v) => { dirty = v; },
+        getCells: () => cells,
+        getLastFocusedCell: () => lastFocusedCell,
+        setLastFocusedCell: (c) => { lastFocusedCell = c; },
+        applyCellKindUI: () => {},
+        getRootDir: () => null,
+        getWorkspaceRoots: () => [],
+        getExcludedWorkspacePaths: () => [],
+        getActiveProjectPath: () => null,
+        getHasCustomWorkspaceState: () => false,
+        getActiveTab: () => tabs.find((t) => t.id === activeTabId),
+        tabDisplayName: (t) => t.path ?? t.untitledName,
+        updateTitle: () => {},
+        setStatus: () => {},
+        serializeDocument: () => cells.map((c) => c.view.state.doc.toString()).join("\n---\n"),
+        snapshotNotebookOutputs: () => ({ version: 1, execCounter: 0, allExports: {}, cells: [] }),
+        persistCollapsedStateForActiveTab: () => {},
+        loadDocumentIntoCells,
+        clearNotebookCells: () => {
+          for (const c of cells) c.view.destroy();
+          cells = [];
+        },
+        renderSessionExports: () => {},
+        renderOutline: () => {},
+        highlightActiveFileInTree: () => {},
+        ensureActiveTabInterpreter: async () => {},
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        getCsvEditor: () => ({} as any),
+        getLatexEditor: () => ({} as any),
+        getPdfViewer: () => ({} as any),
+        loadImagePreviewTab: async () => {},
+        loadSettingsScope: async () => {},
+        getSettingsTabCtrl: () => ({} as any),
+        fileIcon: () => "⚛",
+        resolveTabKindForPath: () => "notebook",
+        refreshPython: async () => {},
+        getCsvEditorInstance: () => null,
+        getLatexEditorInstance: () => null,
+        getPdfViewerInstance: () => null,
+        tabsListEl,
+        notebookEl,
+        settingsViewEl,
+        csvViewEl,
+        latexViewEl,
+        imageViewEl,
+        pdfViewEl,
+        emptyWorkspaceEl,
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getActiveInterpreterInfo: () => null,
+        updateActiveInterpreterUI: () => {},
+        getActiveTabSerializedContent: () => cells.map((c) => c.view.state.doc.toString()).join("\n---\n"),
+        triggerAutoSave: async () => {},
+        clearAutoSaveTimer: () => {},
+        saveFile: async () => true,
+        updateCollapseToolbarButtons: () => {},
+      });
+
+      const tabA = tabsCtrl.createNewTab({ path: "/tmp/a.ppy", content: "x = 1\n---\ny = 234567\nz = 89" });
+      // Focus cell 1, set selection & scroll position in Tab A, then blur (simulating tab click)
+      cells[1].view.focus();
+      cells[1].view.dispatch({ selection: { anchor: 4, head: 9 } });
+      lastFocusedCell = cells[1];
+      cells[1].view.contentDOM.blur();
+      notebookEl.scrollTop = 420;
+      notebookEl.scrollLeft = 15;
+
+      // Switch to Tab B
+      const tabB = tabsCtrl.createNewTab({ path: "/tmp/b.ppy", content: "alpha = 10\nbeta = 20" });
+      expect(notebookEl.scrollTop).toBe(0);
+      cells[0].view.focus();
+      cells[0].view.dispatch({ selection: { anchor: 6, head: 6 } });
+      lastFocusedCell = cells[0];
+      cells[0].view.contentDOM.blur();
+      notebookEl.scrollTop = 180;
+
+      // Switch back to Tab A
+      tabsCtrl.switchToTab(tabA.id);
+      expect(notebookEl.scrollTop).toBe(420);
+      expect(notebookEl.scrollLeft).toBe(15);
+      expect(lastFocusedCell).toBe(cells[1]);
+      expect(cells[1].view.state.selection.main.anchor).toBe(4);
+      expect(cells[1].view.state.selection.main.head).toBe(9);
+
+      // Switch back to Tab B
+      tabsCtrl.switchToTab(tabB.id);
+      expect(notebookEl.scrollTop).toBe(180);
+      expect(lastFocusedCell).toBe(cells[0]);
+      expect(cells[0].view.state.selection.main.anchor).toBe(6);
+
+      // Verify custom hover tooltip displays full filename and path on tab hover
+      vi.useFakeTimers();
+      try {
+        document.body.append(tabsListEl);
+        tabsCtrl.renderTabsBar();
+        const tabEls = tabsListEl.querySelectorAll<HTMLElement>(".tab-item");
+        expect(tabEls.length).toBe(2);
+        tabEls[0].dispatchEvent(new MouseEvent("mouseenter"));
+        vi.advanceTimersByTime(250);
+        const tooltip = document.getElementById("tab-hover-tooltip");
+        expect(tooltip).not.toBeNull();
+        expect(tooltip?.hidden).toBe(false);
+        expect(tooltip?.querySelector(".tab-hover-tooltip-name")?.textContent).toBe("/tmp/a.ppy");
+        expect(tabEls[0].getAttribute("aria-describedby")).toBe("tab-hover-tooltip");
+
+        // Escape dismisses tooltip
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        expect(tooltip?.hidden).toBe(true);
+        expect(tabEls[0].getAttribute("aria-describedby")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        tabsListEl.remove();
+        document.getElementById("tab-hover-tooltip")?.remove();
+      }
+
+      for (const c of cells) c.view.destroy();
+      notebookEl.remove();
+    });
+  });
+
+  describe("FileExplorerController active file highlight", () => {
+    it("highlights strictly the single currently open editor file and never leaves stale selection highlights", () => {
+      const sidebarEl = document.createElement("aside");
+      const fileTreeEl = document.createElement("div");
+      const sidebarRootNameEl = document.createElement("span");
+      sidebarEl.append(sidebarRootNameEl, fileTreeEl);
+      document.body.append(sidebarEl);
+
+      const rowA = document.createElement("div");
+      rowA.className = "tree-row is-file selected active";
+      rowA.dataset.path = "/workspace/a.ppy";
+      const rowB = document.createElement("div");
+      rowB.className = "tree-row is-file selected";
+      rowB.dataset.path = "/workspace/b.ppy";
+      const rowDir = document.createElement("div");
+      rowDir.className = "tree-row is-dir selected";
+      rowDir.dataset.path = "/workspace/sub";
+      fileTreeEl.append(rowA, rowB, rowDir);
+
+      let activeTab: TabDoc | undefined = {
+        id: 1,
+        kind: "notebook",
+        path: "/workspace/a.ppy",
+        untitledName: "untitled-1.ppy",
+        content: "",
+        dirty: false,
+      };
+
+      const explorer = createFileExplorerController({
+        getRootDir: () => "/workspace",
+        setRootDir: () => {},
+        getCurrentPath: () => activeTab?.path ?? null,
+        setCurrentPath: () => {},
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getWorkspaceRoots: () => [],
+        setWorkspaceRoots: () => {},
+        getExcludedWorkspacePaths: () => [],
+        setExcludedWorkspacePaths: () => {},
+        getActiveProjectPath: () => null,
+        setActiveProjectPath: () => {},
+        getHasCustomWorkspaceState: () => false,
+        setHasCustomWorkspaceState: () => {},
+        getTabs: () => (activeTab ? [activeTab] : []),
+        getActiveTabId: () => activeTab?.id ?? 0,
+        setActiveTabId: () => {},
+        getActiveTab: () => activeTab,
+        setStatus: () => {},
+        requireTauri: () => false,
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        syncRootDirFromWorkspace: () => {},
+        saveSessionState: () => {},
+        saveActiveTabSnapshot: () => {},
+        renderTabsBar: () => {},
+        updateTitle: () => {},
+        createNewTab: () => activeTab!,
+        switchToTab: () => {},
+        closeTab: () => {},
+        closeTabsWhere: () => {},
+        openSettingsTab: () => false,
+        resetSession: async () => true,
+        refreshPython: async () => {},
+        applyHierarchicalConfig: async () => null,
+        applyConstantOverridesEverywhere: () => {},
+        updateActiveInterpreterUI: () => {},
+        autoSelectWorkspacePython: async () => {},
+        openIpynbImportDialog: async () => {},
+        insertMediaCellWithFile: () => {},
+        isSupportedFilePath: () => true,
+        isImagePath: () => false,
+        isPdfPath: () => false,
+        isCsvPath: () => false,
+        isLatexPath: () => false,
+        resolveTabKindForPath: () => "notebook",
+        loadOutputsSidecarForTab: async () => {},
+        sidebarEl,
+        fileTreeEl,
+        sidebarRootNameEl,
+        attachDialogLightDismiss: () => {},
+      });
+
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(1);
+      expect(fileTreeEl.querySelectorAll(".tree-row.selected").length).toBe(0);
+      expect(rowA.classList.contains("active")).toBe(true);
+      expect(rowB.classList.contains("active")).toBe(false);
+
+      // Switch to tab B -> only B is highlighted
+      activeTab = { ...activeTab, id: 2, path: "/workspace/b.ppy" };
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(1);
+      expect(rowA.classList.contains("active")).toBe(false);
+      expect(rowB.classList.contains("active")).toBe(true);
+
+      // Switch to Settings tab -> no file is highlighted
+      activeTab = { ...activeTab, id: 3, kind: "settings", path: null };
+      explorer.highlightActiveFileInTree();
+      expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(0);
+
+      sidebarEl.remove();
+    });
+  });
+
+  describe("Plot lightbox Box Zoom math", () => {
+    it("computes exact centered scale/translation for initial and nested box zooms and ignores tiny clicks", () => {
+      // Ignore tiny accidental clicks (< 8px)
+      expect(
+        computeBoxZoomTransform({
+          currentScale: 1,
+          currentTx: 0,
+          currentTy: 0,
+          stageWidth: 1000,
+          stageHeight: 800,
+          selLeft: 400,
+          selTop: 300,
+          selWidth: 5,
+          selHeight: 5,
+        }),
+      ).toBeNull();
+
+      // Zoom into a 200x150 box centered at (+100, -50) from stage center
+      const first = computeBoxZoomTransform({
+        currentScale: 1,
+        currentTx: 0,
+        currentTy: 0,
+        stageWidth: 1000,
+        stageHeight: 800,
+        selLeft: 500,
+        selTop: 275,
+        selWidth: 200,
+        selHeight: 150,
+      })!;
+      expect(first).not.toBeNull();
+      expect(first.scale).toBeCloseTo(4.6, 5);
+      // Verify selected point (px=+100, py=-50) maps to stage center (0, 0)
+      expect(first.tx + 100 * first.scale).toBeCloseTo(0, 5);
+      expect(first.ty + -50 * first.scale).toBeCloseTo(0, 5);
+
+      // Nested second box zoom from the already-zoomed state
+      const second = computeBoxZoomTransform({
+        currentScale: first.scale,
+        currentTx: first.tx,
+        currentTy: first.ty,
+        stageWidth: 1000,
+        stageHeight: 800,
+        selLeft: 435,
+        selTop: 328,
+        selWidth: 230,
+        selHeight: 184,
+      })!;
+      expect(second.scale).toBeCloseTo(18.4, 5);
+      const selCx = 435 + 115 - 500;
+      const selCy = 328 + 92 - 400;
+      const canvasPx = (selCx - first.tx) / first.scale;
+      const canvasPy = (selCy - first.ty) / first.scale;
+      expect(second.tx + canvasPx * second.scale).toBeCloseTo(0, 4);
+      expect(second.ty + canvasPy * second.scale).toBeCloseTo(0, 4);
+    });
+
+    it("maps dragged rectangles to set_xlim/set_ylim snippets for linear, log, inverted, and multi-subplot axes", () => {
+      const linearAx = {
+        left: 0.1,
+        right: 0.9,
+        top: 0.1,
+        bottom: 0.9,
+        xlim: [0, 10] as [number, number],
+        ylim: [-20, 20] as [number, number],
+        xscale: "linear",
+        yscale: "linear",
+        xlabel: "t",
+        ylabel: "y",
+      };
+
+      // Drag from (0.3, 0.3) to (0.7, 0.7) inside linear axes -> x in [2.5, 7.5], y in [-10, 10]
+      const linRes = computeBoxZoomAxesTarget({
+        normLeft: 0.3,
+        normRight: 0.7,
+        normTop: 0.3,
+        normBottom: 0.7,
+        axes: [linearAx],
+      })!;
+      expect(linRes).not.toBeNull();
+      expect(linRes.axIdx).toBe(0);
+      expect(linRes.xlim[0]).toBeCloseTo(2.5, 6);
+      expect(linRes.xlim[1]).toBeCloseTo(7.5, 6);
+      expect(linRes.ylim[0]).toBeCloseTo(-10, 6);
+      expect(linRes.ylim[1]).toBeCloseTo(10, 6);
+      expect(linRes.snippet).toBe("ax.set_xlim(2.5, 7.5); ax.set_ylim(-10, 10)");
+
+      // Drag extending outside left/top spine clamps cleanly to axes bounds
+      const clampedRes = computeBoxZoomAxesTarget({
+        normLeft: 0.0,
+        normRight: 0.5,
+        normTop: 0.0,
+        normBottom: 0.5,
+        axes: [linearAx],
+      })!;
+      expect(clampedRes.xlim[0]).toBeCloseTo(0, 6);
+      expect(clampedRes.xlim[1]).toBeCloseTo(5, 6);
+      expect(clampedRes.ylim[0]).toBeCloseTo(0, 6);
+      expect(clampedRes.ylim[1]).toBeCloseTo(20, 6);
+
+      // Log-log subplot at index 1 + inverted y-axis
+      const logInvertedAx = {
+        left: 0.55,
+        right: 0.95,
+        top: 0.1,
+        bottom: 0.9,
+        xlim: [1, 10000] as [number, number],
+        ylim: [100, 1] as [number, number],
+        xscale: "log",
+        yscale: "log",
+        xlabel: "f",
+        ylabel: "A",
+      };
+      const multiRes = computeBoxZoomAxesTarget({
+        normLeft: 0.65,
+        normRight: 0.85,
+        normTop: 0.3,
+        normBottom: 0.7,
+        axes: [{ ...linearAx, right: 0.45 }, logInvertedAx],
+      })!;
+      expect(multiRes.axIdx).toBe(1);
+      expect(multiRes.xlim[0]).toBeCloseTo(10, 5);
+      expect(multiRes.xlim[1]).toBeCloseTo(1000, 5);
+      // Preserves inverted orientation (y0 > y1)
+      expect(multiRes.ylim[0]).toBeGreaterThan(multiRes.ylim[1]);
+      expect(multiRes.snippet).toMatch(/^axes\[1\]\.set_xlim\(10, 1000\); axes\[1\]\.set_ylim\(/);
+
+      // Completely outside axes returns null (triggers visual fallback)
+      expect(
+        computeBoxZoomAxesTarget({
+          normLeft: 0.0,
+          normRight: 0.05,
+          normTop: 0.0,
+          normBottom: 0.05,
+          axes: [linearAx],
+        }),
+      ).toBeNull();
     });
   });
 });

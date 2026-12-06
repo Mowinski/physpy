@@ -1,16 +1,28 @@
 import { type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
 import { StreamLanguage, indentUnit } from "@codemirror/language";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { findHighlightField } from "./editor/findHighlight";
-import { EditorView, keymap } from "@codemirror/view";
+import { Decoration, EditorView, keymap, type DecorationSet } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import * as backend from "./backend";
+import type { LatexViewState } from "./types";
 import { SYMBOLS } from "./editor/symbols";
 import { parseLatexLog, type LatexLogEntry } from "./latexLogParser";
+import {
+  formatProofreadTokenSuffix,
+  renderProofreadDiffElement,
+  requestCloudProofread,
+} from "./proofreadDiff";
+import {
+  extractPdfClickCoordinates,
+  pathsMatch,
+  scrollToAndHighlightSynctexTarget,
+} from "./synctexUtils";
+import type { MenuAction } from "./types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -266,6 +278,8 @@ const LATEX_SNIPPETS: LatexSnippetSpec[] = [
   { label: "\\approx", detail: "Approximately equal ≈", insert: "\\approx", type: "variable" },
 ];
 
+const LATEX_SNIPPET_LABELS = new Set(LATEX_SNIPPETS.map((s) => s.label));
+
 const LATEX_COMPLETIONS: Completion[] = [
   ...LATEX_SNIPPETS.map((s): Completion => ({
     label: s.label,
@@ -279,11 +293,13 @@ const LATEX_COMPLETIONS: Completion[] = [
       });
     },
   })),
-  ...Object.entries(SYMBOLS).map(([name, char]): Completion => ({
-    label: `\\${name}`,
-    detail: char,
-    type: "variable",
-  })),
+  ...Object.entries(SYMBOLS)
+    .filter(([name]) => !LATEX_SNIPPET_LABELS.has(`\\${name}`))
+    .map(([name, char]): Completion => ({
+      label: `\\${name}`,
+      detail: char,
+      type: "variable",
+    })),
 ];
 
 function latexCompletionSource(ctx: CompletionContext): CompletionResult | null {
@@ -305,7 +321,34 @@ export interface LatexEditorOptions {
   onSave: () => Promise<void> | void;
   onBlur?: () => void;
   setStatus: (msg: string) => void;
+  onOpenTexLocation?: (texFile: string, line: number, column?: number) => void | Promise<void>;
+  openContextMenu?: (x: number, y: number, items: MenuAction[]) => void;
+  getExtraSystemPrompt?: () => string;
 }
+
+const setSynctexHighlightLine = StateEffect.define<number | null>();
+
+const synctexHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(setSynctexHighlightLine)) {
+        const lineNum = eff.value;
+        if (lineNum === null || lineNum < 1 || lineNum > tr.state.doc.lines) {
+          return Decoration.none;
+        }
+        const line = tr.state.doc.line(lineNum);
+        return Decoration.set([
+          Decoration.line({ class: "cm-synctex-highlight" }).range(line.from),
+        ]);
+      }
+    }
+    return tr.docChanged ? decos.map(tr.changes) : decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface StoredLatexConfig {
   buildOnSave: boolean;
@@ -314,6 +357,7 @@ interface StoredLatexConfig {
   engine: LatexEngine;
   showPdf: boolean;
   wordWrap: boolean;
+  spellcheck?: boolean;
 }
 
 const LATEX_CFG_STORAGE_KEY = "physpy_latex_build_config_v1";
@@ -323,6 +367,7 @@ export class LatexEditorController {
   private readonly opts: LatexEditorOptions;
   private readonly indentCompartment = new Compartment();
   private readonly wrapCompartment = new Compartment();
+  private readonly spellcheckCompartment = new Compartment();
 
   private readonly buildOnSaveCheck: HTMLInputElement;
   private readonly btnConfig: HTMLButtonElement;
@@ -339,11 +384,23 @@ export class LatexEditorController {
   private readonly btnBuild: HTMLButtonElement;
   private readonly btnClean: HTMLButtonElement;
   private readonly btnToggleWrap: HTMLButtonElement;
+  private readonly btnToggleSpellcheck: HTMLButtonElement;
+  private readonly btnJumpToPdf: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
+  private readonly btnProofread: HTMLButtonElement;
   private readonly btnSave: HTMLButtonElement;
   private readonly buildBadgeEl: HTMLSpanElement;
+  private readonly proofreadWrap: HTMLDivElement;
+  private readonly proofreadStatusBar: HTMLDivElement;
+  private readonly proofreadProposal: HTMLDivElement;
+  private readonly proofreadExplanation: HTMLSpanElement;
+  private readonly proofreadDiffHost: HTMLDivElement;
+  private readonly btnProofreadAccept: HTMLButtonElement;
+  private readonly btnProofreadReject: HTMLButtonElement;
+  private pendingProofread: { from: number; to: number; text: string } | null = null;
   private wordWrapEnabled = true;
+  private spellcheckEnabled = true;
 
   private readonly editorHost: HTMLDivElement;
   private readonly editorView: EditorView;
@@ -367,6 +424,9 @@ export class LatexEditorController {
   private lastPdfLabel = "";
   private lastRenderedTarget = "";
   private pdfRenderSeq = 0;
+  private synctexHighlightTimer: number | undefined;
+  private restoreSeq = 0;
+  private pendingPdfScroll: { top: number; left: number } | null = null;
 
   constructor(opts: LatexEditorOptions) {
     this.opts = opts;
@@ -375,6 +435,8 @@ export class LatexEditorController {
     this.root.className = "latex-editor-root";
 
     const savedCfg = this.loadStoredConfig();
+    this.wordWrapEnabled = savedCfg.wordWrap !== false;
+    this.spellcheckEnabled = savedCfg.spellcheck !== false;
 
     const toolbar = document.createElement("div");
     toolbar.className = "csv-toolbar latex-toolbar";
@@ -530,17 +592,35 @@ export class LatexEditorController {
     this.btnToggleWrap.textContent = "↩ Wrap";
     this.btnToggleWrap.title = "Toggle line wrapping so long paragraphs fit inside the editor window";
 
+    this.btnToggleSpellcheck = document.createElement("button");
+    this.btnToggleSpellcheck.type = "button";
+    this.btnToggleSpellcheck.className = `latex-small-btn${this.spellcheckEnabled ? " is-active" : ""}`;
+    this.btnToggleSpellcheck.textContent = "🔤 Spell";
+    this.btnToggleSpellcheck.title = "Włącz/wyłącz sprawdzanie pisowni na żywo (lokalny słownik systemu)";
+
     this.btnTogglePdf = document.createElement("button");
     this.btnTogglePdf.type = "button";
     this.btnTogglePdf.className = `latex-small-btn${savedCfg.showPdf ? " is-active" : ""}`;
     this.btnTogglePdf.textContent = "📄 PDF Preview";
     this.btnTogglePdf.title = "Toggle live PDF preview pane";
 
+    this.btnJumpToPdf = document.createElement("button");
+    this.btnJumpToPdf.type = "button";
+    this.btnJumpToPdf.className = "latex-small-btn";
+    this.btnJumpToPdf.textContent = "↗ Jump to PDF";
+    this.btnJumpToPdf.title = "Jump from cursor line to PDF (SyncTeX Forward Search, Cmd+Shift+J)";
+
     this.btnToggleLog = document.createElement("button");
     this.btnToggleLog.type = "button";
     this.btnToggleLog.className = "latex-small-btn";
     this.btnToggleLog.textContent = "📋 Log";
     this.btnToggleLog.title = "Toggle LaTeX compiler output log";
+
+    this.btnProofread = document.createElement("button");
+    this.btnProofread.type = "button";
+    this.btnProofread.className = "latex-small-btn";
+    this.btnProofread.textContent = "✨ Pisownia i styl";
+    this.btnProofread.title = "Sprawdź pisownię i styl (AI) — plan Pro";
 
     this.btnSave = document.createElement("button");
     this.btnSave.type = "button";
@@ -556,10 +636,53 @@ export class LatexEditorController {
       this.buildBadgeEl,
       spacer,
       this.btnToggleWrap,
+      this.btnToggleSpellcheck,
+      this.btnJumpToPdf,
       this.btnTogglePdf,
       this.btnToggleLog,
+      this.btnProofread,
       this.btnSave,
     );
+
+    this.proofreadWrap = document.createElement("div");
+    this.proofreadWrap.className = "cell-ai-wrap latex-proofread-wrap";
+    this.proofreadWrap.hidden = true;
+
+    this.proofreadStatusBar = document.createElement("div");
+    this.proofreadStatusBar.className = "cell-ai-status";
+    this.proofreadStatusBar.hidden = true;
+
+    this.proofreadProposal = document.createElement("div");
+    this.proofreadProposal.className = "cell-ai-proposal";
+    this.proofreadProposal.hidden = true;
+
+    const proofreadHeader = document.createElement("div");
+    proofreadHeader.className = "cell-ai-proposal-header";
+
+    this.proofreadExplanation = document.createElement("span");
+    this.proofreadExplanation.className = "cell-ai-explanation";
+
+    const proofreadActions = document.createElement("div");
+    proofreadActions.className = "cell-ai-proposal-actions";
+
+    this.btnProofreadAccept = document.createElement("button");
+    this.btnProofreadAccept.type = "button";
+    this.btnProofreadAccept.className = "cell-btn run";
+    this.btnProofreadAccept.textContent = "✓ Akceptuj";
+
+    this.btnProofreadReject = document.createElement("button");
+    this.btnProofreadReject.type = "button";
+    this.btnProofreadReject.className = "cell-btn";
+    this.btnProofreadReject.textContent = "✕ Odrzuć";
+
+    proofreadActions.append(this.btnProofreadAccept, this.btnProofreadReject);
+    proofreadHeader.append(this.proofreadExplanation, proofreadActions);
+
+    this.proofreadDiffHost = document.createElement("div");
+    this.proofreadDiffHost.className = "proofread-diff-host";
+
+    this.proofreadProposal.append(proofreadHeader, this.proofreadDiffHost);
+    this.proofreadWrap.append(this.proofreadStatusBar, this.proofreadProposal);
 
     const splitWrap = document.createElement("div");
     splitWrap.className = "latex-split-wrap";
@@ -670,7 +793,7 @@ export class LatexEditorController {
     this.logPre.hidden = true;
     this.logDrawer.append(logHeader, this.logTableWrap, this.logPre);
 
-    this.root.append(toolbar, splitWrap, this.logDrawer, this.configDialog);
+    this.root.append(toolbar, this.proofreadWrap, splitWrap, this.logDrawer, this.configDialog);
 
     const extensions: Extension[] = [
       keymap.of([
@@ -698,19 +821,41 @@ export class LatexEditorController {
           },
           preventDefault: true,
         },
+        {
+          key: "Mod-Shift-j",
+          run: () => {
+            void this.jumpToPdfFromCursor();
+            return true;
+          },
+          preventDefault: true,
+        },
       ]),
       basicSetup,
       keymap.of([indentWithTab]),
       this.indentCompartment.of([indentUnit.of("  "), EditorState.tabSize.of(2)]),
       this.wrapCompartment.of(this.wordWrapEnabled ? [EditorView.lineWrapping] : []),
+      this.spellcheckCompartment.of(this.buildSpellcheckExtension()),
       latexStreamLanguage,
       EditorState.languageData.of(() => [{ autocomplete: latexCompletionSource }]),
       findHighlightField,
+      synctexHighlightField,
       oneDark,
       EditorView.domEventHandlers({
         blur: () => {
           this.opts.onBlur?.();
           return false;
+        },
+        contextmenu: (e) => {
+          if (!this.opts.openContextMenu) return false;
+          e.preventDefault();
+          e.stopPropagation();
+          this.opts.openContextMenu(e.clientX, e.clientY, [
+            {
+              label: "✨ Sprawdź pisownię i styl (AI)",
+              run: () => void this.runProofread(),
+            },
+          ]);
+          return true;
         },
       }),
       EditorView.updateListener.of((u) => {
@@ -849,15 +994,60 @@ export class LatexEditorController {
       this.saveStoredConfig();
     });
 
+    this.btnToggleSpellcheck.addEventListener("click", () => {
+      this.spellcheckEnabled = !this.spellcheckEnabled;
+      this.btnToggleSpellcheck.classList.toggle("is-active", this.spellcheckEnabled);
+      this.editorView.dispatch({
+        effects: this.spellcheckCompartment.reconfigure(this.buildSpellcheckExtension()),
+      });
+      this.saveStoredConfig();
+    });
+
     this.btnTogglePdf.addEventListener("click", () => {
       this.pdfPane.hidden = !this.pdfPane.hidden;
       this.btnTogglePdf.classList.toggle("is-active", !this.pdfPane.hidden);
       this.saveStoredConfig();
     });
 
+    this.btnJumpToPdf.addEventListener("click", () => {
+      void this.jumpToPdfFromCursor();
+    });
+
+    this.pdfScrollEl.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        void this.handlePdfSynctexClick(e);
+      }
+    });
+    this.pdfScrollEl.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      void this.handlePdfSynctexClick(e);
+    });
+
     this.btnToggleLog.addEventListener("click", () => {
       this.logDrawer.hidden = !this.logDrawer.hidden;
       this.btnToggleLog.classList.toggle("is-active", !this.logDrawer.hidden);
+    });
+
+    this.btnProofread.addEventListener("click", () => {
+      void this.runProofread();
+    });
+
+    this.btnProofreadAccept.addEventListener("click", () => {
+      if (!this.pendingProofread) return;
+      const { from, to, text } = this.pendingProofread;
+      this.editorView.dispatch({
+        changes: { from, to, insert: text },
+      });
+      this.pendingProofread = null;
+      this.proofreadWrap.hidden = true;
+      this.editorView.focus();
+    });
+
+    this.btnProofreadReject.addEventListener("click", () => {
+      this.pendingProofread = null;
+      this.proofreadWrap.hidden = true;
+      this.editorView.focus();
     });
 
     this.btnSave.addEventListener("click", () => {
@@ -882,6 +1072,7 @@ export class LatexEditorController {
               : "pdflatex",
           showPdf: parsed.showPdf !== false,
           wordWrap: parsed.wordWrap !== false,
+          spellcheck: parsed.spellcheck !== false,
         };
       }
     } catch {
@@ -894,7 +1085,16 @@ export class LatexEditorController {
       engine: "pdflatex",
       showPdf: true,
       wordWrap: true,
+      spellcheck: true,
     };
+  }
+
+  private buildSpellcheckExtension(): Extension {
+    return EditorView.contentAttributes.of(
+      this.spellcheckEnabled
+        ? { spellcheck: "true", autocorrect: "on", autocapitalize: "sentences" }
+        : { spellcheck: "false", autocorrect: "off", autocapitalize: "off" },
+    );
   }
 
   private saveStoredConfig(): void {
@@ -906,6 +1106,7 @@ export class LatexEditorController {
         engine: (this.engineSelect.value as LatexEngine) || "pdflatex",
         showPdf: !this.pdfPane.hidden,
         wordWrap: this.wordWrapEnabled,
+        spellcheck: this.spellcheckEnabled,
       };
       localStorage.setItem(LATEX_CFG_STORAGE_KEY, JSON.stringify(cfg));
     } catch {
@@ -927,20 +1128,62 @@ export class LatexEditorController {
     this.btnConfig.textContent = `⚙️ ${targetLabel}${outputLabel}`;
   }
 
-  public load(content: string, opts: { path: string | null; dirty: boolean }): void {
+  public getViewState(): LatexViewState {
+    const sel = this.editorView.state.selection.main;
+    return {
+      scrollTop: this.editorView.scrollDOM.scrollTop,
+      scrollLeft: this.editorView.scrollDOM.scrollLeft,
+      cursorAnchor: sel.anchor,
+      cursorHead: sel.head,
+      pdfScrollTop: this.pdfScrollEl.scrollTop,
+      pdfScrollLeft: this.pdfScrollEl.scrollLeft,
+    };
+  }
+
+  public load(
+    content: string,
+    opts: { path: string | null; dirty: boolean; viewState?: LatexViewState },
+  ): void {
+    const seq = ++this.restoreSeq;
     const prevTarget = this.resolveTargetPath(this.currentFilePath) ?? "";
     this.currentFilePath = opts.path;
+    const vs = opts.viewState;
+    const anchor = vs ? Math.max(0, Math.min(content.length, vs.cursorAnchor)) : 0;
+    const head = vs ? Math.max(0, Math.min(content.length, vs.cursorHead)) : 0;
     this.suppressChange = true;
     this.editorView.dispatch({
       changes: { from: 0, to: this.editorView.state.doc.length, insert: content },
+      selection: { anchor, head },
     });
     this.suppressChange = false;
     this.markSaved(!opts.dirty);
+
+    const applyEditorScroll = () => {
+      if (this.restoreSeq !== seq) return;
+      this.editorView.scrollDOM.scrollTop = vs ? vs.scrollTop : 0;
+      this.editorView.scrollDOM.scrollLeft = vs ? vs.scrollLeft : 0;
+    };
+    applyEditorScroll();
+    this.editorView.requestMeasure({ read() {}, write: applyEditorScroll });
+    requestAnimationFrame(applyEditorScroll);
+
+    this.pendingPdfScroll = vs ? { top: vs.pdfScrollTop, left: vs.pdfScrollLeft } : null;
 
     const nextTarget = this.resolveTargetPath(this.currentFilePath) ?? "";
     // Load existing compiled PDF preview if target changed or no PDF rendered yet
     if (nextTarget !== prevTarget || !this.lastPdfBytes) {
       void this.tryLoadExistingPdfPreview();
+    } else if (vs) {
+      const pdfTop = vs.pdfScrollTop;
+      const pdfLeft = vs.pdfScrollLeft;
+      const applyPdfScroll = () => {
+        if (this.restoreSeq !== seq) return;
+        this.pdfScrollEl.scrollTop = pdfTop;
+        this.pdfScrollEl.scrollLeft = pdfLeft;
+      };
+      applyPdfScroll();
+      requestAnimationFrame(applyPdfScroll);
+      this.pendingPdfScroll = null;
     }
   }
 
@@ -948,11 +1191,16 @@ export class LatexEditorController {
     return this.editorView.state.doc.toString();
   }
 
-  public focus(): void {
-    this.editorView.focus();
+  public focus(preventScroll = false): void {
+    if (preventScroll) {
+      this.editorView.contentDOM.focus({ preventScroll: true });
+    } else {
+      this.editorView.focus();
+    }
   }
 
   public scrollToOffset(offset: number): void {
+    this.restoreSeq++;
     const safePos = Math.max(0, Math.min(this.editorView.state.doc.length, offset));
     this.editorView.dispatch({
       selection: { anchor: safePos },
@@ -1087,6 +1335,7 @@ export class LatexEditorController {
 
         const existingWrap = existingWraps[pageNum - 1];
         if (existingWrap) {
+          existingWrap.dataset.page = String(pageNum);
           existingWrap.style.width = `${cssWidth}px`;
           existingWrap.style.height = `${cssHeight}px`;
           const oldCanvas = existingWrap.querySelector("canvas");
@@ -1098,6 +1347,7 @@ export class LatexEditorController {
         } else {
           const wrap = document.createElement("div");
           wrap.className = "latex-pdf-page-wrap";
+          wrap.dataset.page = String(pageNum);
           wrap.style.width = `${cssWidth}px`;
           wrap.style.height = `${cssHeight}px`;
           wrap.append(offCanvas);
@@ -1113,7 +1363,12 @@ export class LatexEditorController {
       this.pdfScrollEl.hidden = false;
       this.pdfEmptyEl.hidden = true;
 
-      if (preserveScroll) {
+      if (this.pendingPdfScroll) {
+        const { top, left } = this.pendingPdfScroll;
+        this.pendingPdfScroll = null;
+        this.pdfScrollEl.scrollTop = top;
+        this.pdfScrollEl.scrollLeft = left;
+      } else if (preserveScroll) {
         this.pdfScrollEl.scrollTop = prevScrollTop;
         this.pdfScrollEl.scrollLeft = prevScrollLeft;
       } else {
@@ -1228,6 +1483,7 @@ export class LatexEditorController {
   }
 
   private jumpToLine(lineNum: number): void {
+    this.restoreSeq++;
     const doc = this.editorView.state.doc;
     if (lineNum < 1 || lineNum > doc.lines) return;
     const lineInfo = doc.line(lineNum);
@@ -1236,6 +1492,106 @@ export class LatexEditorController {
       effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
     });
     this.editorView.focus();
+  }
+
+  public jumpToLineAndHighlight(lineNum: number): void {
+    this.restoreSeq++;
+    const doc = this.editorView.state.doc;
+    if (lineNum < 1 || lineNum > doc.lines) return;
+    const lineInfo = doc.line(lineNum);
+    window.clearTimeout(this.synctexHighlightTimer);
+    this.editorView.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: [
+        EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+        setSynctexHighlightLine.of(lineNum),
+      ],
+    });
+    this.editorView.focus();
+    this.synctexHighlightTimer = window.setTimeout(() => {
+      this.editorView.dispatch({ effects: setSynctexHighlightLine.of(null) });
+    }, 1600);
+  }
+
+  private async handlePdfSynctexClick(event: MouseEvent): Promise<void> {
+    if (!backend.inTauri) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    if (!target) return;
+    const pdfPath = this.resolveOutputPdfPath(target);
+    const baseDir = this.resolveBaseDir();
+    const hit = extractPdfClickCoordinates(event, ".latex-pdf-page-wrap", this.pdfScale);
+    if (!hit) return;
+
+    try {
+      const res = await backend.synctexInverseSearch(pdfPath, hit.page, hit.x, hit.y, baseDir);
+      if (!res) {
+        this.opts.setStatus("SyncTeX: no source location found at this position.");
+        return;
+      }
+      const name = res.texFile.split(/[\\/]/).pop() ?? res.texFile;
+      this.opts.setStatus(`SyncTeX → ${name}:${res.line}`);
+      if (pathsMatch(res.texFile, this.currentFilePath)) {
+        this.jumpToLineAndHighlight(res.line);
+      } else if (this.opts.onOpenTexLocation) {
+        await this.opts.onOpenTexLocation(res.texFile, res.line, res.column);
+      }
+    } catch (err) {
+      this.opts.setStatus(`SyncTeX: ${String(err)}`);
+    }
+  }
+
+  public async jumpToPdfFromCursor(): Promise<void> {
+    if (!backend.inTauri) return;
+    const target = this.resolveTargetPath(this.currentFilePath);
+    const texFile = this.currentFilePath ?? target;
+    if (!target || !texFile) {
+      this.opts.setStatus("Open or save a .tex file first.");
+      return;
+    }
+
+    const pdfPath = this.resolveOutputPdfPath(target);
+    const baseDir = this.resolveBaseDir();
+    const head = this.editorView.state.selection.main.head;
+    const lineInfo = this.editorView.state.doc.lineAt(head);
+    const col = head - lineInfo.from + 1;
+
+    try {
+      const res = await backend.synctexForwardSearch(
+        pdfPath,
+        texFile,
+        lineInfo.number,
+        col,
+        undefined,
+        baseDir,
+      );
+      if (!res) {
+        this.opts.setStatus("SyncTeX: no PDF location found for this line.");
+        return;
+      }
+
+      if (this.pdfPane.hidden) {
+        this.pdfPane.hidden = false;
+        this.btnTogglePdf.classList.add("is-active");
+        this.saveStoredConfig();
+      }
+      if (!this.lastPdfBytes) {
+        await this.tryLoadExistingPdfPreview();
+      }
+
+      const ok = scrollToAndHighlightSynctexTarget(
+        this.pdfScrollEl,
+        ".latex-pdf-page-wrap",
+        res,
+        this.pdfScale,
+      );
+      if (ok) {
+        this.opts.setStatus(`SyncTeX → page ${res.page}`);
+      } else {
+        this.opts.setStatus(`SyncTeX → page ${res.page} (PDF not yet rendered)`);
+      }
+    } catch (err) {
+      this.opts.setStatus(`SyncTeX forward search error: ${String(err)}`);
+    }
   }
 
   private renderBuildLog(rawLog: string, failed: boolean): void {
@@ -1337,5 +1693,43 @@ export class LatexEditorController {
     }
     table.append(tbody);
     this.logTableWrap.append(table);
+  }
+
+  async runProofread(): Promise<void> {
+    const sel = this.editorView.state.selection.main;
+    const hasSelection = sel.from !== sel.to;
+    const from = hasSelection ? sel.from : 0;
+    const to = hasSelection ? sel.to : this.editorView.state.doc.length;
+    const originalText = this.editorView.state.doc.sliceString(from, to);
+
+    this.proofreadWrap.hidden = false;
+    this.proofreadProposal.hidden = true;
+    this.proofreadStatusBar.hidden = false;
+    this.proofreadStatusBar.className = "cell-ai-status loading";
+    this.proofreadStatusBar.textContent = "Sprawdzanie pisowni i stylu (AI)…";
+    this.btnProofread.disabled = true;
+
+    try {
+      const res = await requestCloudProofread({
+        text: originalText,
+        format: "latex",
+        extraSystemPrompt: this.opts.getExtraSystemPrompt?.(),
+      });
+      this.pendingProofread = { from, to, text: res.code };
+      this.proofreadStatusBar.hidden = true;
+      this.proofreadExplanation.textContent =
+        (res.explanation || "Propozycja korekty językowej i stylistycznej") +
+        formatProofreadTokenSuffix(res);
+      this.proofreadDiffHost.innerHTML = "";
+      this.proofreadDiffHost.append(renderProofreadDiffElement(originalText, res.code));
+      this.btnProofreadAccept.disabled = res.code === originalText;
+      this.proofreadProposal.hidden = false;
+    } catch (err) {
+      this.proofreadStatusBar.hidden = false;
+      this.proofreadStatusBar.className = "cell-ai-status error";
+      this.proofreadStatusBar.textContent = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.btnProofread.disabled = false;
+    }
   }
 }

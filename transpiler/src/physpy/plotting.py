@@ -11,6 +11,7 @@ import base64
 import copy
 import io
 import tokenize
+import types
 from typing import Any
 
 PLOT_KW = "plot"
@@ -100,13 +101,19 @@ def resolve_figure(target: Any) -> Any:
     if target is None:
         raise TypeError("plot got None (pass `plt`, a `Figure`, an `Axes`, or `ax.plot(...)`)")
 
-    # 1. Already a Figure
-    if hasattr(target, "savefig") and hasattr(target, "axes"):
-        return target
-
-    # 2. matplotlib.pyplot module (`plot plt`)
+    # 1. matplotlib.pyplot module (`plot plt`) — must be checked BEFORE Figure
+    # because `matplotlib.pyplot` also exposes `savefig` and `axes` functions.
     if hasattr(target, "gcf") and callable(target.gcf):
         return target.gcf()
+
+    # 2. Already a Figure (exclude modules / objects where `axes` is a callable)
+    if (
+        not isinstance(target, types.ModuleType)
+        and hasattr(target, "savefig")
+        and hasattr(target, "axes")
+        and not callable(target.axes)
+    ):
+        return target
 
     # 3. Axes or Artist (`plot ax`)
     if hasattr(target, "get_figure") and callable(target.get_figure):

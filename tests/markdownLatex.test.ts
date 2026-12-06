@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  renderDescriptionWithLatexHtml,
   renderMarkdownWithLatex,
   renderStdoutWithLatexHtml,
   stripCommentedMarkdown,
@@ -90,6 +91,41 @@ describe("markdownLatex", () => {
       expect(out).toContain("output-math-inline");
       expect(out).toContain("output-math-block");
       expect(out).toContain("katex");
+    });
+  });
+
+  describe("renderDescriptionWithLatexHtml", () => {
+    it("escapes plain text without LaTeX delimiters or commands", () => {
+      expect(renderDescriptionWithLatexHtml("masa < 10 & > 0")).toBe("masa &lt; 10 &amp; &gt; 0");
+    });
+
+    it("renders delimited inline ($...$, \\(...\\)) and display ($$...$$, \\[...\\]) math with KaTeX", () => {
+      const inlineOut = renderDescriptionWithLatexHtml(
+        "<b>Calculate</b> $\\theta = \\pi - 2 b \\int\\limits_{r_{min}}^{\\infty} dr$ and \\(\\omega_0\\)",
+      );
+      expect(inlineOut).toContain("&lt;b&gt;Calculate&lt;/b&gt;");
+      expect(inlineOut).toContain("desc-math-inline");
+      expect(inlineOut).toContain("katex");
+
+      const displayOut = renderDescriptionWithLatexHtml(
+        "Calculate $$\\theta = \\pi - 2 b \\int\\limits_{r_{min}}^{\\infty} \\frac{d\\rho}{\\rho(\\rho^2 - x^2)^{1/2}}$$",
+      );
+      expect(displayOut).toContain("desc-math-block");
+      expect(displayOut).toContain("katex-display");
+      expect(displayOut).not.toContain("katex-error");
+    });
+
+    it("renders bare LaTeX commands including nested integral limits even without $ delimiters", () => {
+      const out = renderDescriptionWithLatexHtml(
+        "gęstość \\rho_0, kąt \\theta, całka \\int\\limits_{r_{min}}^{\\infty}, ułamek \\frac{a}{b}, pierwiastek \\sqrt{g/L}, średnia \\bar{u}_a",
+      );
+      expect(out).toContain("gęstość ");
+      expect(out).toContain("desc-math-inline");
+      expect(out).toContain("katex");
+      expect(out).not.toContain("katex-error");
+      expect(out).not.toContain("\\frac");
+      expect(out).not.toContain("\\sqrt");
+      expect(out).not.toContain("\\int");
     });
   });
 });

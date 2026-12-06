@@ -15,6 +15,7 @@ import {
   showTooltip,
 } from "@codemirror/view";
 import type { PythonCompletionItem, SignatureHelpInfo } from "../backend";
+import { getKeybinding, matchesKeybinding } from "../keybindingsRegistry";
 
 export interface PythonAssistProvider {
   isEnabled?: () => boolean;
@@ -393,29 +394,34 @@ export function createPythonAssistExtension(provider: PythonAssistProvider): Ext
     },
   );
 
-  const signatureKeymap = keymap.of([
-    {
-      key: "Mod-Shift-Space",
-      run(view) {
-        void fetchSignatureForView(view, true);
-        return true;
-      },
-    },
-    {
-      key: "Escape",
-      run(view) {
-        if (completionStatus(view.state) === "active") {
-          return false;
+  const signatureKeymap = [
+    EditorView.domEventHandlers({
+      keydown(event, view) {
+        if (matchesKeybinding(event, getKeybinding("signature_help"))) {
+          event.preventDefault();
+          void fetchSignatureForView(view, true);
+          return true;
         }
-        const fieldState = view.state.field(signatureHelpField);
-        if (!fieldState.data) return false;
-        view.dispatch({
-          effects: dismissSignatureEffect.of(fieldState.data.call.parenPos),
-        });
-        return true;
+        return false;
       },
-    },
-  ]);
+    }),
+    keymap.of([
+      {
+        key: "Escape",
+        run(view) {
+          if (completionStatus(view.state) === "active") {
+            return false;
+          }
+          const fieldState = view.state.field(signatureHelpField);
+          if (!fieldState.data) return false;
+          view.dispatch({
+            effects: dismissSignatureEffect.of(fieldState.data.call.parenPos),
+          });
+          return true;
+        },
+      },
+    ]),
+  ];
 
   const COMPLETION_LIMIT = 80;
 
