@@ -86,6 +86,7 @@ export interface FileExplorerController {
   addFoldersToWorkspace: () => Promise<void>;
   addFilesToWorkspace: () => Promise<void>;
   buildRestoreExcludedMenuAction: () => MenuAction | null;
+  createNewProject: () => Promise<void>;
   saveWorkspaceAsProject: () => Promise<void>;
   openProjectFile: (projectPath: string) => Promise<void>;
   openProjectDialog: () => Promise<void>;
@@ -933,6 +934,8 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     actions.push(
       { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
       { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
+      { separator: true },
+      { label: "New Project…", run: () => void createNewProject() },
     );
     const restoreAction = buildRestoreExcludedMenuAction();
     if (restoreAction) {
@@ -1219,6 +1222,34 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     await refreshFileTree();
   }
 
+  async function createNewProject(): Promise<void> {
+    if (deps.getTabs().length > 0) {
+      const hasDirty = deps.getTabs().some((t) => t.dirty);
+      const shouldCloseTabs = await openConfirmDialog({
+        title: "New Project",
+        message: hasDirty
+          ? "Close currently open tabs before starting a new project? Unsaved changes will be lost."
+          : "Close currently open tabs before starting a new project?",
+        confirmLabel: "Close Tabs",
+        cancelLabel: "Keep Tabs",
+      });
+      if (shouldCloseTabs) {
+        deps.closeTabsWhere(() => true);
+      }
+    }
+
+    deps.setWorkspaceRoots([]);
+    deps.setExcludedWorkspacePaths([]);
+    deps.setActiveProjectPath(null);
+    deps.setHasCustomWorkspaceState(true);
+    deps.syncRootDirFromWorkspace();
+    expandedDirs.clear();
+    sidebarEl.hidden = false;
+    deps.saveSessionState();
+    await refreshFileTree();
+    deps.setStatus("Started new project — add files or folders to the workspace");
+  }
+
   async function saveWorkspaceAsProject(): Promise<void> {
     if (!deps.requireTauri()) return;
     deps.saveActiveTabSnapshot();
@@ -1499,6 +1530,7 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     addFoldersToWorkspace,
     addFilesToWorkspace,
     buildRestoreExcludedMenuAction,
+    createNewProject,
     saveWorkspaceAsProject,
     openProjectFile,
     openProjectDialog,

@@ -603,6 +603,112 @@ describe("DOM & Editor Controllers (jsdom)", () => {
 
       sidebarEl.remove();
     });
+
+    it("createNewProject clears workspace roots, excluded paths, active project, and shows sidebar", async () => {
+      const sidebarEl = document.createElement("aside");
+      sidebarEl.hidden = true;
+      const fileTreeEl = document.createElement("div");
+      const sidebarRootNameEl = document.createElement("span");
+      document.body.append(sidebarEl, fileTreeEl, sidebarRootNameEl);
+
+      let workspaceRoots: Array<{ path: string; kind: "folder" | "file"; name?: string }> = [
+        { path: "/workspace", kind: "folder" },
+      ];
+      let excludedPaths = ["/workspace/secret.py"];
+      let activeProjectPath: string | null = "/workspace/old.physpy-proj";
+      let hasCustomWorkspaceState = false;
+      let rootDir: string | null = "/workspace";
+      let savedCount = 0;
+      let lastStatus = "";
+
+      const explorer = createFileExplorerController({
+        getRootDir: () => rootDir,
+        setRootDir: (dir) => {
+          rootDir = dir;
+        },
+        getCurrentPath: () => null,
+        setCurrentPath: () => {},
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getWorkspaceRoots: () => workspaceRoots,
+        setWorkspaceRoots: (roots) => {
+          workspaceRoots = roots;
+        },
+        getExcludedWorkspacePaths: () => excludedPaths,
+        setExcludedWorkspacePaths: (paths) => {
+          excludedPaths = paths;
+        },
+        getActiveProjectPath: () => activeProjectPath,
+        setActiveProjectPath: (p) => {
+          activeProjectPath = p;
+        },
+        getHasCustomWorkspaceState: () => hasCustomWorkspaceState,
+        setHasCustomWorkspaceState: (val) => {
+          hasCustomWorkspaceState = val;
+        },
+        getTabs: () => [],
+        getActiveTabId: () => 0,
+        setActiveTabId: () => {},
+        getActiveTab: () => undefined,
+        setStatus: (msg) => {
+          lastStatus = msg;
+        },
+        requireTauri: () => false,
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        syncRootDirFromWorkspace: () => {
+          const folder = workspaceRoots.find((r) => r.kind === "folder");
+          rootDir = folder ? folder.path : null;
+        },
+        saveSessionState: () => {
+          savedCount++;
+        },
+        saveActiveTabSnapshot: () => {},
+        renderTabsBar: () => {},
+        updateTitle: () => {},
+        createNewTab: () => {
+          throw new Error("unexpected");
+        },
+        switchToTab: () => {},
+        closeTab: () => {},
+        closeTabsWhere: () => {},
+        openSettingsTab: () => false,
+        resetSession: async () => true,
+        refreshPython: async () => {},
+        applyHierarchicalConfig: async () => null,
+        applyConstantOverridesEverywhere: () => {},
+        updateActiveInterpreterUI: () => {},
+        autoSelectWorkspacePython: async () => {},
+        openIpynbImportDialog: async () => {},
+        insertMediaCellWithFile: () => {},
+        isSupportedFilePath: () => true,
+        isImagePath: () => false,
+        isPdfPath: () => false,
+        isCsvPath: () => false,
+        isLatexPath: () => false,
+        resolveTabKindForPath: () => "notebook",
+        loadOutputsSidecarForTab: async () => {},
+        sidebarEl,
+        fileTreeEl,
+        sidebarRootNameEl,
+        attachDialogLightDismiss: () => {},
+      });
+
+      await explorer.createNewProject();
+
+      expect(workspaceRoots).toEqual([]);
+      expect(excludedPaths).toEqual([]);
+      expect(activeProjectPath).toBeNull();
+      expect(hasCustomWorkspaceState).toBe(true);
+      expect(rootDir).toBeNull();
+      expect(sidebarEl.hidden).toBe(false);
+      expect(savedCount).toBe(1);
+      expect(lastStatus).toContain("Started new project");
+
+      sidebarEl.remove();
+      fileTreeEl.remove();
+      sidebarRootNameEl.remove();
+    });
   });
 
   describe("Plot lightbox Box Zoom math", () => {

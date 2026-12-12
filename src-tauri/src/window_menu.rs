@@ -354,6 +354,8 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 *guard = Some(recent_submenu.clone());
             }
             let _ = rebuild_recent_submenu(app.handle(), &[]);
+            let new_project_item = MenuItemBuilder::with_id("menu_new_project", "New Project…")
+                .build(app)?;
             let open_project_item = MenuItemBuilder::with_id("menu_open_project", "Open Project…")
                 .build(app)?;
             let recent_projects_submenu = SubmenuBuilder::new(app, "Recent Projects").build()?;
@@ -383,6 +385,7 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 .item(&open_folder_item)
                 .item(&recent_submenu)
                 .separator()
+                .item(&new_project_item)
                 .item(&open_project_item)
                 .item(&recent_projects_submenu)
                 .item(&save_project_item)

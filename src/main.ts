@@ -717,6 +717,7 @@ const addFoldersToWorkspace = fileExplorerCtrl.addFoldersToWorkspace;
 const addFilesToWorkspace = fileExplorerCtrl.addFilesToWorkspace;
 const buildRestoreExcludedMenuAction = fileExplorerCtrl.buildRestoreExcludedMenuAction;
 const saveWorkspaceAsProject = fileExplorerCtrl.saveWorkspaceAsProject;
+const createNewProject = fileExplorerCtrl.createNewProject;
 const openProjectFile = fileExplorerCtrl.openProjectFile;
 const openProjectDialog = fileExplorerCtrl.openProjectDialog;
 const refreshFileTree = fileExplorerCtrl.refreshFileTree;
@@ -1089,6 +1090,7 @@ $("btn-add-to-workspace").addEventListener("click", (e) => {
     { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
     { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
     { separator: true },
+    { label: "New Project…", run: () => void createNewProject() },
     { label: "Open Project…", run: () => void openProjectDialog() },
     { label: "Save Workspace as Project…", run: () => void saveWorkspaceAsProject() },
   ];
@@ -1157,6 +1159,8 @@ backend.onMenuAction((actionId) => {
   } else if (actionId === "menu_clear_recent_folders") {
     clearRecentFolders();
     setStatus("Cleared recently opened folders");
+  } else if (actionId === "menu_new_project") {
+    void createNewProject();
   } else if (actionId === "menu_open_project") {
     void openProjectDialog();
   } else if (actionId === "menu_save_project") {
