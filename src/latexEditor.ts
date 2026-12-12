@@ -843,6 +843,15 @@ export class LatexEditorController {
       state: EditorState.create({ doc: "", extensions }),
     });
 
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        if (this.editorHost.clientWidth > 0 && this.editorHost.clientHeight > 0) {
+          this.editorView.requestMeasure();
+        }
+      });
+      ro.observe(this.editorHost);
+    }
+
     this.bindEvents();
   }
 
@@ -1102,7 +1111,12 @@ export class LatexEditorController {
     };
     applyEditorScroll();
     this.editorView.requestMeasure({ read() {}, write: applyEditorScroll });
-    requestAnimationFrame(applyEditorScroll);
+    requestAnimationFrame(() => {
+      applyEditorScroll();
+      if (this.restoreSeq === seq) {
+        this.editorView.requestMeasure();
+      }
+    });
 
     this.pendingPdfScroll = vs ? { top: vs.pdfScrollTop, left: vs.pdfScrollLeft } : null;
 
