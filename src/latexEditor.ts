@@ -362,6 +362,26 @@ interface StoredLatexConfig {
 
 const LATEX_CFG_STORAGE_KEY = "physpy_latex_build_config_v1";
 
+function dirnameOfPath(p: string): string | null {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (idx < 0) return null;
+  if (idx === 0) return "/";
+  const dir = trimmed.slice(0, idx);
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir;
+}
+
+function isPathInsideDir(targetPath: string, dirPath: string): boolean {
+  const normTarget = targetPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normDir = dirPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normTarget || !normDir) return false;
+  return normTarget === normDir || normTarget.startsWith(`${normDir}/`);
+}
+
+function isAbsolutePath(p: string): boolean {
+  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+}
+
 export class LatexEditorController {
   private readonly root: HTMLElement;
   private readonly opts: LatexEditorOptions;
@@ -900,7 +920,7 @@ export class LatexEditorController {
       if (ws && backend.inTauri) {
         try {
           const rel = await backend.computeRelativePath(ws, this.currentFilePath);
-          this.targetInput.value = rel;
+          this.targetInput.value = rel.startsWith("..") ? this.currentFilePath : rel;
         } catch {
           this.targetInput.value = this.currentFilePath;
         }
@@ -1172,12 +1192,25 @@ export class LatexEditorController {
     return fallbackPath ?? this.currentFilePath;
   }
 
-  private resolveBaseDir(fallbackFilePath?: string | null): string | null {
+  public resolveBaseDir(fallbackFilePath?: string | null): string | null {
+    const ws = this.opts.getWorkspaceDir();
+    const target = this.resolveTargetPath(fallbackFilePath ?? this.currentFilePath);
+    if (target && isAbsolutePath(target)) {
+      if (ws && isPathInsideDir(target, ws)) {
+        return ws;
+      }
+      return dirnameOfPath(target);
+    }
+
     const filePath = fallbackFilePath ?? this.currentFilePath;
-    return (
-      this.opts.getWorkspaceDir() ??
-      (filePath ? filePath.replace(/[\\/][^\\/]+$/, "") : null)
-    );
+    const fileDir = filePath ? dirnameOfPath(filePath) : null;
+    if (fileDir) {
+      if (ws && isPathInsideDir(fileDir, ws)) {
+        return ws;
+      }
+      return fileDir;
+    }
+    return ws;
   }
 
   private resolveOutputPdfPath(target: string): string {

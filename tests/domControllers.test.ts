@@ -307,6 +307,24 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       ctrl.toggleWordWrap();
       ctrl.toggleSpellcheck();
 
+      // Base dir uses the .tex file's directory when getWorkspaceDir() points to an unrelated subfolder (e.g. wykresy)
+      const containerSub = document.createElement("div");
+      document.body.append(containerSub);
+      const ctrlSub = new LatexEditorController({
+        container: containerSub,
+        getWorkspaceDir: () => "/workspace/wykresy",
+        onDirtyChange: () => {},
+        onSave: async () => true,
+        setStatus: () => {},
+      });
+      ctrlSub.load(texSrc, { path: "/workspace/01_wstep.tex", dirty: false });
+      const subTarget = containerSub.querySelector<HTMLInputElement>(".latex-target-input")!;
+      subTarget.value = "main.tex";
+      expect(ctrlSub.resolveBaseDir()).toBe("/workspace");
+      subTarget.value = "/workspace/main.tex";
+      expect(ctrlSub.resolveBaseDir()).toBe("/workspace");
+      containerSub.remove();
+
       // Scroll to offset
       ctrl.scrollToOffset(10);
 
