@@ -1201,6 +1201,23 @@ backend.onMenuAction((actionId) => {
     void formatNotebookCells().then((changed) => {
       if (changed) setStatus("Formatted notebook cells");
     });
+  } else if (
+    actionId === "menu_latex_toggle_wrap" ||
+    actionId === "menu_latex_toggle_spellcheck" ||
+    actionId === "menu_latex_jump_to_pdf" ||
+    actionId === "menu_latex_clean" ||
+    actionId === "menu_latex_proofread"
+  ) {
+    if (activeTab()?.kind !== "latex") {
+      setStatus("Open a LaTeX (.tex) file first");
+      return;
+    }
+    const ed = getLatexEditor();
+    if (actionId === "menu_latex_toggle_wrap") ed.toggleWordWrap();
+    else if (actionId === "menu_latex_toggle_spellcheck") ed.toggleSpellcheck();
+    else if (actionId === "menu_latex_jump_to_pdf") void ed.jumpToPdf();
+    else if (actionId === "menu_latex_clean") void ed.cleanAuxiliaryFiles();
+    else if (actionId === "menu_latex_proofread") void ed.proofread();
   }
 });
 

@@ -297,11 +297,15 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       targetInput.value = "main.tex";
       expect(ctrl.resolveTargetPath()).toBe("main.tex");
 
-      // Mark dirty / saved
+      // Toolbar keeps steady status badge and omits redundant Save button
+      expect(container.querySelector(".latex-build-badge")?.textContent).toBe("Ready");
+      expect(container.textContent).not.toContain("💾 Save");
       ctrl.markSaved(false);
-      expect(container.textContent).toContain("💾 Save*");
       ctrl.markSaved(true);
-      expect(container.textContent).toContain("💾 Saved");
+
+      // Menu-driven toggles update state cleanly
+      ctrl.toggleWordWrap();
+      ctrl.toggleSpellcheck();
 
       // Scroll to offset
       ctrl.scrollToOffset(10);

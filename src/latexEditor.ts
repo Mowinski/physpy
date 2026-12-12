@@ -382,14 +382,8 @@ export class LatexEditorController {
   private readonly btnConfigClose: HTMLButtonElement;
   private readonly engineSelect: HTMLSelectElement;
   private readonly btnBuild: HTMLButtonElement;
-  private readonly btnClean: HTMLButtonElement;
-  private readonly btnToggleWrap: HTMLButtonElement;
-  private readonly btnToggleSpellcheck: HTMLButtonElement;
-  private readonly btnJumpToPdf: HTMLButtonElement;
   private readonly btnTogglePdf: HTMLButtonElement;
   private readonly btnToggleLog: HTMLButtonElement;
-  private readonly btnProofread: HTMLButtonElement;
-  private readonly btnSave: HTMLButtonElement;
   private readonly buildBadgeEl: HTMLSpanElement;
   private readonly proofreadWrap: HTMLDivElement;
   private readonly proofreadStatusBar: HTMLDivElement;
@@ -567,36 +561,18 @@ export class LatexEditorController {
 
     this.btnBuild = document.createElement("button");
     this.btnBuild.type = "button";
-    this.btnBuild.className = "primary";
+    this.btnBuild.className = "latex-small-btn primary";
     this.btnBuild.textContent = "▶ Build PDF";
     this.btnBuild.title = "Save and compile the target .tex file now (Cmd+Enter)";
 
-    this.btnClean = document.createElement("button");
-    this.btnClean.type = "button";
-    this.btnClean.className = "latex-small-btn";
-    this.btnClean.textContent = "🧹 Clean";
-    this.btnClean.title =
-      "Remove LaTeX auxiliary/cache files (.aux, .fdb_latexmk, .bbl, *-SAVE-ERROR) without deleting PDF or sources";
-
     this.buildBadgeEl = document.createElement("span");
-    this.buildBadgeEl.className = "latex-build-badge";
-    this.buildBadgeEl.hidden = true;
+    this.buildBadgeEl.className = "latex-build-badge is-idle";
+    this.buildBadgeEl.textContent = "Ready";
 
     const spacer = document.createElement("div");
     spacer.className = "csv-toolbar-spacer";
 
     this.wordWrapEnabled = savedCfg.wordWrap;
-    this.btnToggleWrap = document.createElement("button");
-    this.btnToggleWrap.type = "button";
-    this.btnToggleWrap.className = `latex-small-btn${this.wordWrapEnabled ? " is-active" : ""}`;
-    this.btnToggleWrap.textContent = "↩ Wrap";
-    this.btnToggleWrap.title = "Toggle line wrapping so long paragraphs fit inside the editor window";
-
-    this.btnToggleSpellcheck = document.createElement("button");
-    this.btnToggleSpellcheck.type = "button";
-    this.btnToggleSpellcheck.className = `latex-small-btn${this.spellcheckEnabled ? " is-active" : ""}`;
-    this.btnToggleSpellcheck.textContent = "🔤 Spell";
-    this.btnToggleSpellcheck.title = "Włącz/wyłącz sprawdzanie pisowni na żywo (lokalny słownik systemu)";
 
     this.btnTogglePdf = document.createElement("button");
     this.btnTogglePdf.type = "button";
@@ -604,44 +580,21 @@ export class LatexEditorController {
     this.btnTogglePdf.textContent = "📄 PDF Preview";
     this.btnTogglePdf.title = "Toggle live PDF preview pane";
 
-    this.btnJumpToPdf = document.createElement("button");
-    this.btnJumpToPdf.type = "button";
-    this.btnJumpToPdf.className = "latex-small-btn";
-    this.btnJumpToPdf.textContent = "↗ Jump to PDF";
-    this.btnJumpToPdf.title = "Jump from cursor line to PDF (SyncTeX Forward Search, Cmd+Shift+J)";
-
     this.btnToggleLog = document.createElement("button");
     this.btnToggleLog.type = "button";
     this.btnToggleLog.className = "latex-small-btn";
     this.btnToggleLog.textContent = "📋 Log";
     this.btnToggleLog.title = "Toggle LaTeX compiler output log";
 
-    this.btnProofread = document.createElement("button");
-    this.btnProofread.type = "button";
-    this.btnProofread.className = "latex-small-btn";
-    this.btnProofread.textContent = "✨ Pisownia i styl";
-    this.btnProofread.title = "Sprawdź pisownię i styl (AI) — plan Pro";
-
-    this.btnSave = document.createElement("button");
-    this.btnSave.type = "button";
-    this.btnSave.textContent = "💾 Save";
-    this.btnSave.title = "Save file (Cmd+S)";
-
     toolbar.append(
       buildOnSaveLabel,
       this.btnConfig,
       engineGroup,
       this.btnBuild,
-      this.btnClean,
       this.buildBadgeEl,
       spacer,
-      this.btnToggleWrap,
-      this.btnToggleSpellcheck,
-      this.btnJumpToPdf,
       this.btnTogglePdf,
       this.btnToggleLog,
-      this.btnProofread,
-      this.btnSave,
     );
 
     this.proofreadWrap = document.createElement("div");
@@ -979,38 +932,10 @@ export class LatexEditorController {
       void this.saveAndBuildNow();
     });
 
-    this.btnClean.addEventListener("click", () => {
-      void this.cleanAuxFiles();
-    });
-
-    this.btnToggleWrap.addEventListener("click", () => {
-      this.wordWrapEnabled = !this.wordWrapEnabled;
-      this.btnToggleWrap.classList.toggle("is-active", this.wordWrapEnabled);
-      this.editorView.dispatch({
-        effects: this.wrapCompartment.reconfigure(
-          this.wordWrapEnabled ? [EditorView.lineWrapping] : [],
-        ),
-      });
-      this.saveStoredConfig();
-    });
-
-    this.btnToggleSpellcheck.addEventListener("click", () => {
-      this.spellcheckEnabled = !this.spellcheckEnabled;
-      this.btnToggleSpellcheck.classList.toggle("is-active", this.spellcheckEnabled);
-      this.editorView.dispatch({
-        effects: this.spellcheckCompartment.reconfigure(this.buildSpellcheckExtension()),
-      });
-      this.saveStoredConfig();
-    });
-
     this.btnTogglePdf.addEventListener("click", () => {
       this.pdfPane.hidden = !this.pdfPane.hidden;
       this.btnTogglePdf.classList.toggle("is-active", !this.pdfPane.hidden);
       this.saveStoredConfig();
-    });
-
-    this.btnJumpToPdf.addEventListener("click", () => {
-      void this.jumpToPdfFromCursor();
     });
 
     this.pdfScrollEl.addEventListener("click", (e) => {
@@ -1029,10 +954,6 @@ export class LatexEditorController {
       this.btnToggleLog.classList.toggle("is-active", !this.logDrawer.hidden);
     });
 
-    this.btnProofread.addEventListener("click", () => {
-      void this.runProofread();
-    });
-
     this.btnProofreadAccept.addEventListener("click", () => {
       if (!this.pendingProofread) return;
       const { from, to, text } = this.pendingProofread;
@@ -1048,10 +969,6 @@ export class LatexEditorController {
       this.pendingProofread = null;
       this.proofreadWrap.hidden = true;
       this.editorView.focus();
-    });
-
-    this.btnSave.addEventListener("click", () => {
-      void this.opts.onSave();
     });
   }
 
@@ -1209,8 +1126,38 @@ export class LatexEditorController {
     this.editorView.focus();
   }
 
-  public markSaved(saved = true): void {
-    this.btnSave.textContent = saved ? "💾 Saved" : "💾 Save*";
+  public markSaved(_saved = true): void {}
+
+  public toggleWordWrap(): void {
+    this.wordWrapEnabled = !this.wordWrapEnabled;
+    this.editorView.dispatch({
+      effects: this.wrapCompartment.reconfigure(
+        this.wordWrapEnabled ? [EditorView.lineWrapping] : [],
+      ),
+    });
+    this.saveStoredConfig();
+    this.opts.setStatus(`LaTeX word wrap ${this.wordWrapEnabled ? "enabled" : "disabled"}`);
+  }
+
+  public toggleSpellcheck(): void {
+    this.spellcheckEnabled = !this.spellcheckEnabled;
+    this.editorView.dispatch({
+      effects: this.spellcheckCompartment.reconfigure(this.buildSpellcheckExtension()),
+    });
+    this.saveStoredConfig();
+    this.opts.setStatus(`LaTeX spellcheck ${this.spellcheckEnabled ? "enabled" : "disabled"}`);
+  }
+
+  public async cleanAuxiliaryFiles(): Promise<void> {
+    await this.cleanAuxFiles();
+  }
+
+  public async jumpToPdf(): Promise<void> {
+    await this.jumpToPdfFromCursor();
+  }
+
+  public async proofread(): Promise<void> {
+    await this.runProofread();
   }
 
   public shouldBuildOnSave(): boolean {
@@ -1401,7 +1348,6 @@ export class LatexEditorController {
 
     const baseDir = this.resolveBaseDir();
     const outputName = this.outputNameInput.value.trim() || null;
-    this.btnClean.disabled = true;
     try {
       const res = await backend.cleanLatex(target, baseDir, outputName);
       const shortTarget = res.resolved_target.split(/[\\/]/).pop() || target;
@@ -1414,8 +1360,6 @@ export class LatexEditorController {
       }
     } catch (err) {
       this.opts.setStatus(`LaTeX clean failed: ${String(err)}`);
-    } finally {
-      this.btnClean.disabled = false;
     }
   }
 
@@ -1707,7 +1651,6 @@ export class LatexEditorController {
     this.proofreadStatusBar.hidden = false;
     this.proofreadStatusBar.className = "cell-ai-status loading";
     this.proofreadStatusBar.textContent = "Sprawdzanie pisowni i stylu (AI)…";
-    this.btnProofread.disabled = true;
 
     try {
       const res = await requestCloudProofread({
@@ -1728,8 +1671,6 @@ export class LatexEditorController {
       this.proofreadStatusBar.hidden = false;
       this.proofreadStatusBar.className = "cell-ai-status error";
       this.proofreadStatusBar.textContent = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.btnProofread.disabled = false;
     }
   }
 }

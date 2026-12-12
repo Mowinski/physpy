@@ -399,6 +399,14 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
             let format_document_item = MenuItemBuilder::with_id("menu_format_document", "Format Notebook Cells")
                 .accelerator("Shift+Alt+F")
                 .build(app)?;
+            let latex_spellcheck_item =
+                MenuItemBuilder::with_id("menu_latex_toggle_spellcheck", "LaTeX: Toggle Spellcheck")
+                    .build(app)?;
+            let latex_proofread_item = MenuItemBuilder::with_id(
+                "menu_latex_proofread",
+                "LaTeX: Proofread Spelling & Style (AI)",
+            )
+            .build(app)?;
 
             let edit_submenu = SubmenuBuilder::new(app, "Edit")
                 .undo()
@@ -410,6 +418,9 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 .select_all()
                 .separator()
                 .item(&format_document_item)
+                .separator()
+                .item(&latex_spellcheck_item)
+                .item(&latex_proofread_item)
                 .build()?;
 
             let toggle_collapse_item =
@@ -437,6 +448,14 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 MenuItemBuilder::with_id("menu_toggle_sidebar", "Toggle File Explorer")
                     .accelerator("CmdOrCtrl+B")
                     .build(app)?;
+            let latex_wrap_item =
+                MenuItemBuilder::with_id("menu_latex_toggle_wrap", "LaTeX: Toggle Word Wrap")
+                    .build(app)?;
+            let latex_jump_pdf_item = MenuItemBuilder::with_id(
+                "menu_latex_jump_to_pdf",
+                "LaTeX: Jump to PDF (SyncTeX)",
+            )
+            .build(app)?;
 
             let view_submenu = SubmenuBuilder::new(app, "View")
                 .item(&toggle_collapse_item)
@@ -448,6 +467,9 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 .item(&toggle_code_item)
                 .separator()
                 .item(&toggle_sidebar_item)
+                .separator()
+                .item(&latex_wrap_item)
+                .item(&latex_jump_pdf_item)
                 .build()?;
 
             let run_cell_item = MenuItemBuilder::with_id("menu_run_cell", "Run Cell")
@@ -462,6 +484,11 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
             let reset_session_item =
                 MenuItemBuilder::with_id("menu_reset_session", "Reset Python Session")
                     .build(app)?;
+            let latex_clean_item = MenuItemBuilder::with_id(
+                "menu_latex_clean",
+                "Clean LaTeX Auxiliary Files",
+            )
+            .build(app)?;
 
             let run_submenu = SubmenuBuilder::new(app, "Run")
                 .item(&run_cell_item)
@@ -469,6 +496,8 @@ pub(crate) fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Men
                 .item(&debug_cell_item)
                 .separator()
                 .item(&reset_session_item)
+                .separator()
+                .item(&latex_clean_item)
                 .build()?;
 
             let window_submenu = SubmenuBuilder::new(app, "Window")

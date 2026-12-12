@@ -1704,8 +1704,21 @@ body {
 .cell-tables-wrap[hidden],
 .cell-output-mode-toggle[hidden],
 .cell-plots[hidden],
+.cell-copy-latex-wrap[hidden],
 .cell-copy-output-btn[hidden] {
   display: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .cell-output-actions {
@@ -1751,6 +1764,70 @@ body {
 .cell-output-mode-btn.active {
   background: #2c4866;
   color: #e6f2ff;
+}
+
+.cell-copy-latex-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cell-copy-latex-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid #3e4451;
+  background: rgba(35, 39, 46, 0.92);
+  color: #b7c0d0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.86;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.cell-copy-latex-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cell-output-wrap:hover .cell-copy-latex-btn,
+.cell-output-wrap:focus-within .cell-copy-latex-btn,
+.cell-copy-latex-btn:focus-visible,
+.cell-copy-latex-btn[data-copied],
+.cell-copy-latex-btn[data-failed] {
+  opacity: 1;
+}
+
+.cell-copy-latex-btn:hover {
+  color: #e6f2ff;
+  border-color: var(--accent);
+  background: #2c313c;
+}
+
+.cell-copy-latex-btn[data-copied],
+.cell-copy-latex-btn.copied {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.cell-copy-latex-btn[data-failed],
+.cell-copy-latex-btn.failed {
+  color: var(--red, #e06c75);
+  border-color: var(--red, #e06c75);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cell-copy-latex-btn,
+  .cell-copy-output-btn {
+    transition: opacity 0.15s ease;
+  }
 }
 
 .cell-copy-output-btn {
@@ -2831,7 +2908,7 @@ dialog::backdrop {
 /* Cell LaTeX (KaTeX) Output Rendering */
 .cell-latex-output {
   margin: 6px 0;
-  padding: 12px 16px;
+  padding: 12px 136px 12px 16px;
   background: #181a1f;
   border: 1px solid rgba(97, 175, 239, 0.2);
   border-radius: 6px;
@@ -5560,8 +5637,69 @@ dialog::backdrop {
 }
 
 .latex-toolbar {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
   gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.latex-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.latex-toolbar button,
+.latex-toolbar .latex-small-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.latex-toolbar button:hover,
+.latex-toolbar .latex-small-btn:hover {
+  border-color: var(--accent);
+}
+
+.latex-toolbar button.primary,
+.latex-toolbar .latex-small-btn.is-active {
+  background: #2c4866;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.latex-toolbar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.latex-toolbar .csv-toolbar-checkbox,
+.latex-toolbar .csv-toolbar-field {
+  height: 26px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.latex-toolbar .csv-select {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
 }
 
 .latex-target-group {
@@ -5633,21 +5771,40 @@ dialog.latex-config-modal {
 }
 
 .latex-small-btn {
-  font-size: 11.5px;
-  padding: 4px 8px;
+  font-size: 12px;
+  padding: 4px 9px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.latex-small-btn:hover {
+  border-color: var(--accent);
 }
 
 .latex-small-btn.is-active {
-  background: rgba(97, 175, 239, 0.18);
-  color: #61afef;
-  border-color: rgba(97, 175, 239, 0.55);
+  background: #2c4866;
+  color: #e6f2ff;
+  border-color: var(--accent);
 }
 
 .latex-build-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
   font-size: 11.5px;
-  padding: 2px 8px;
+  padding: 0 8px;
   border-radius: 4px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.latex-build-badge.is-idle {
+  background: rgba(157, 165, 180, 0.12);
+  color: #9da5b4;
 }
 
 .latex-build-badge.is-building {
