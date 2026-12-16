@@ -717,6 +717,7 @@ const addFoldersToWorkspace = fileExplorerCtrl.addFoldersToWorkspace;
 const addFilesToWorkspace = fileExplorerCtrl.addFilesToWorkspace;
 const buildRestoreExcludedMenuAction = fileExplorerCtrl.buildRestoreExcludedMenuAction;
 const saveWorkspaceAsProject = fileExplorerCtrl.saveWorkspaceAsProject;
+const createNewProject = fileExplorerCtrl.createNewProject;
 const openProjectFile = fileExplorerCtrl.openProjectFile;
 const openProjectDialog = fileExplorerCtrl.openProjectDialog;
 const refreshFileTree = fileExplorerCtrl.refreshFileTree;
@@ -1089,6 +1090,7 @@ $("btn-add-to-workspace").addEventListener("click", (e) => {
     { label: "Add Folder to Workspace…", run: () => void addFoldersToWorkspace() },
     { label: "Add File to Workspace…", run: () => void addFilesToWorkspace() },
     { separator: true },
+    { label: "New Project…", run: () => void createNewProject() },
     { label: "Open Project…", run: () => void openProjectDialog() },
     { label: "Save Workspace as Project…", run: () => void saveWorkspaceAsProject() },
   ];
@@ -1157,6 +1159,8 @@ backend.onMenuAction((actionId) => {
   } else if (actionId === "menu_clear_recent_folders") {
     clearRecentFolders();
     setStatus("Cleared recently opened folders");
+  } else if (actionId === "menu_new_project") {
+    void createNewProject();
   } else if (actionId === "menu_open_project") {
     void openProjectDialog();
   } else if (actionId === "menu_save_project") {
@@ -1197,6 +1201,23 @@ backend.onMenuAction((actionId) => {
     void formatNotebookCells().then((changed) => {
       if (changed) setStatus("Formatted notebook cells");
     });
+  } else if (
+    actionId === "menu_latex_toggle_wrap" ||
+    actionId === "menu_latex_toggle_spellcheck" ||
+    actionId === "menu_latex_jump_to_pdf" ||
+    actionId === "menu_latex_clean" ||
+    actionId === "menu_latex_proofread"
+  ) {
+    if (activeTab()?.kind !== "latex") {
+      setStatus("Open a LaTeX (.tex) file first");
+      return;
+    }
+    const ed = getLatexEditor();
+    if (actionId === "menu_latex_toggle_wrap") ed.toggleWordWrap();
+    else if (actionId === "menu_latex_toggle_spellcheck") ed.toggleSpellcheck();
+    else if (actionId === "menu_latex_jump_to_pdf") void ed.jumpToPdf();
+    else if (actionId === "menu_latex_clean") void ed.cleanAuxiliaryFiles();
+    else if (actionId === "menu_latex_proofread") void ed.proofread();
   }
 });
 

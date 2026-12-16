@@ -297,11 +297,33 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       targetInput.value = "main.tex";
       expect(ctrl.resolveTargetPath()).toBe("main.tex");
 
-      // Mark dirty / saved
+      // Toolbar keeps steady status badge and omits redundant Save button
+      expect(container.querySelector(".latex-build-badge")?.textContent).toBe("Ready");
+      expect(container.textContent).not.toContain("💾 Save");
       ctrl.markSaved(false);
-      expect(container.textContent).toContain("💾 Save*");
       ctrl.markSaved(true);
-      expect(container.textContent).toContain("💾 Saved");
+
+      // Menu-driven toggles update state cleanly
+      ctrl.toggleWordWrap();
+      ctrl.toggleSpellcheck();
+
+      // Base dir uses the .tex file's directory when getWorkspaceDir() points to an unrelated subfolder (e.g. wykresy)
+      const containerSub = document.createElement("div");
+      document.body.append(containerSub);
+      const ctrlSub = new LatexEditorController({
+        container: containerSub,
+        getWorkspaceDir: () => "/workspace/wykresy",
+        onDirtyChange: () => {},
+        onSave: async () => true,
+        setStatus: () => {},
+      });
+      ctrlSub.load(texSrc, { path: "/workspace/01_wstep.tex", dirty: false });
+      const subTarget = containerSub.querySelector<HTMLInputElement>(".latex-target-input")!;
+      subTarget.value = "main.tex";
+      expect(ctrlSub.resolveBaseDir()).toBe("/workspace");
+      subTarget.value = "/workspace/main.tex";
+      expect(ctrlSub.resolveBaseDir()).toBe("/workspace");
+      containerSub.remove();
 
       // Scroll to offset
       ctrl.scrollToOffset(10);
@@ -602,6 +624,112 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       expect(fileTreeEl.querySelectorAll(".tree-row.active").length).toBe(0);
 
       sidebarEl.remove();
+    });
+
+    it("createNewProject clears workspace roots, excluded paths, active project, and shows sidebar", async () => {
+      const sidebarEl = document.createElement("aside");
+      sidebarEl.hidden = true;
+      const fileTreeEl = document.createElement("div");
+      const sidebarRootNameEl = document.createElement("span");
+      document.body.append(sidebarEl, fileTreeEl, sidebarRootNameEl);
+
+      let workspaceRoots: Array<{ path: string; kind: "folder" | "file"; name?: string }> = [
+        { path: "/workspace", kind: "folder" },
+      ];
+      let excludedPaths = ["/workspace/secret.py"];
+      let activeProjectPath: string | null = "/workspace/old.physpy-proj";
+      let hasCustomWorkspaceState = false;
+      let rootDir: string | null = "/workspace";
+      let savedCount = 0;
+      let lastStatus = "";
+
+      const explorer = createFileExplorerController({
+        getRootDir: () => rootDir,
+        setRootDir: (dir) => {
+          rootDir = dir;
+        },
+        getCurrentPath: () => null,
+        setCurrentPath: () => {},
+        getCurrentConfig: () => null,
+        getActiveInterpreterPath: () => null,
+        getWorkspaceRoots: () => workspaceRoots,
+        setWorkspaceRoots: (roots) => {
+          workspaceRoots = roots;
+        },
+        getExcludedWorkspacePaths: () => excludedPaths,
+        setExcludedWorkspacePaths: (paths) => {
+          excludedPaths = paths;
+        },
+        getActiveProjectPath: () => activeProjectPath,
+        setActiveProjectPath: (p) => {
+          activeProjectPath = p;
+        },
+        getHasCustomWorkspaceState: () => hasCustomWorkspaceState,
+        setHasCustomWorkspaceState: (val) => {
+          hasCustomWorkspaceState = val;
+        },
+        getTabs: () => [],
+        getActiveTabId: () => 0,
+        setActiveTabId: () => {},
+        getActiveTab: () => undefined,
+        setStatus: (msg) => {
+          lastStatus = msg;
+        },
+        requireTauri: () => false,
+        openContextMenu: () => {},
+        buildCopyPathAction: () => ({ label: "Copy Path" }),
+        syncRootDirFromWorkspace: () => {
+          const folder = workspaceRoots.find((r) => r.kind === "folder");
+          rootDir = folder ? folder.path : null;
+        },
+        saveSessionState: () => {
+          savedCount++;
+        },
+        saveActiveTabSnapshot: () => {},
+        renderTabsBar: () => {},
+        updateTitle: () => {},
+        createNewTab: () => {
+          throw new Error("unexpected");
+        },
+        switchToTab: () => {},
+        closeTab: () => {},
+        closeTabsWhere: () => {},
+        openSettingsTab: () => false,
+        resetSession: async () => true,
+        refreshPython: async () => {},
+        applyHierarchicalConfig: async () => null,
+        applyConstantOverridesEverywhere: () => {},
+        updateActiveInterpreterUI: () => {},
+        autoSelectWorkspacePython: async () => {},
+        openIpynbImportDialog: async () => {},
+        insertMediaCellWithFile: () => {},
+        isSupportedFilePath: () => true,
+        isImagePath: () => false,
+        isPdfPath: () => false,
+        isCsvPath: () => false,
+        isLatexPath: () => false,
+        resolveTabKindForPath: () => "notebook",
+        loadOutputsSidecarForTab: async () => {},
+        sidebarEl,
+        fileTreeEl,
+        sidebarRootNameEl,
+        attachDialogLightDismiss: () => {},
+      });
+
+      await explorer.createNewProject();
+
+      expect(workspaceRoots).toEqual([]);
+      expect(excludedPaths).toEqual([]);
+      expect(activeProjectPath).toBeNull();
+      expect(hasCustomWorkspaceState).toBe(true);
+      expect(rootDir).toBeNull();
+      expect(sidebarEl.hidden).toBe(false);
+      expect(savedCount).toBe(1);
+      expect(lastStatus).toContain("Started new project");
+
+      sidebarEl.remove();
+      fileTreeEl.remove();
+      sidebarRootNameEl.remove();
     });
   });
 
