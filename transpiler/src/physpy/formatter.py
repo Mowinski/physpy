@@ -21,6 +21,7 @@ except ImportError:
     black = None  # type: ignore[assignment]
     _HAS_BLACK = False
 
+from .symbolic import _SYM_LITERAL_START_RE, _scan_raw_sym_string
 from .symbols import _CONST_CALL_RE, SYMBOL_RE as _SYMBOL_RE
 
 _EXPORT_MARKER = "<__PPY_EXP_MARKER__>"
@@ -28,6 +29,8 @@ _STRUCT_MARKER = "<__PPY_STRUCT_MARKER__>"
 _SYM_PREFIX = "__physpy_sym_"
 _SYM_SUFFIX = "__"
 _ACC_PREFIX = "__physpy_acc_"
+_SYM_LIT_PREFIX = "__physpy_symlit_"
+_PIPE_PLACEHOLDER = "__physpy_pipe_op__"
 _TO_UNIT_PREFIX = ".__physpy_to_unit_"
 _UNIT_ARROW_RE = re.compile(r"[ \t]*->[ \t]*(\[[^\[\]\n]+\])")
 _STRING_START_RE = re.compile(r"(?i)([rbuft]{0,2})('''|\"\"\"|'|\")")
@@ -47,8 +50,28 @@ def _mask_symbols(src: str) -> str:
             i = end
             continue
 
+        # Mask sym"..." raw LaTeX literals verbatim before regular string scan
+        prev_is_ident = i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")
+        if c == "s" and not prev_is_ident:
+            m_sym_lit = _SYM_LITERAL_START_RE.match(src, i)
+            if m_sym_lit:
+                try:
+                    _, end_idx = _scan_raw_sym_string(src, i, m_sym_lit.end(), m_sym_lit.group(1))
+                    hex_raw = src[i:end_idx].encode("utf-8").hex()
+                    out.append(f"{_SYM_LIT_PREFIX}{hex_raw}{_SYM_SUFFIX}")
+                    i = end_idx
+                    continue
+                except Exception:
+                    pass
+
+        # Mask pipe operator `|>` as `| __physpy_pipe_op__ |` so Black can parse it
+        if c == "|" and i + 1 < n and src[i + 1] == ">":
+            out.append(f" | {_PIPE_PLACEHOLDER} | ")
+            i += 2
+            continue
+
         # Skip strings
-        m_str = _STRING_START_RE.match(src, i)
+        m_str = None if prev_is_ident else _STRING_START_RE.match(src, i)
         if m_str:
             prefix, quote = m_str.groups()
             out.append(prefix + quote)
@@ -104,7 +127,14 @@ def _mask_symbols(src: str) -> str:
 
 
 def _unmask_symbols(src: str) -> str:
-    """Restore __physpy_sym_*__, __physpy_acc_*__, and -> [unit] back to PhysPy syntax."""
+    """Restore __physpy_sym_*__, __physpy_acc_*__, __physpy_symlit_*__, |>, and -> [unit] back to PhysPy syntax."""
+    pipe_pattern = re.compile(rf"\|[ \t]*{_PIPE_PLACEHOLDER}[ \t]*\|")
+    src = pipe_pattern.sub("|>", src)
+    symlit_pattern = re.compile(rf"{_SYM_LIT_PREFIX}([0-9a-f]+){_SYM_SUFFIX}")
+    src = symlit_pattern.sub(
+        lambda m: bytes.fromhex(m.group(1)).decode("utf-8"),
+        src,
+    )
     unit_pattern = re.compile(rf"[ \t]*\.__physpy_to_unit_([0-9a-f]+){_SYM_SUFFIX}")
     src = unit_pattern.sub(
         lambda m: f" -> {bytes.fromhex(m.group(1)).decode('utf-8')}",

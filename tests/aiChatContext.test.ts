@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildPpyContextContent,
   collectWorkspaceTextFiles,
   computeLineDiffSummary,
+  formatAttachedFileLabel,
+  formatCellNumberRanges,
   isAttachableTextPath,
+  isPpyPath,
+  parsePpyCellsForContext,
   resolveAttachedFileTarget,
   splitAiChatSegments,
 } from "../src/aiChatContext";
@@ -103,5 +108,82 @@ describe("aiChatContext", () => {
       fileFilter: (name) => name.endsWith(".tex"),
     });
     expect(files.map((f) => f.path)).toEqual(["/ws/main.tex"]);
+  });
+
+  it("detects .ppy paths and parses notebook cells with previews", () => {
+    expect(isPpyPath("lab1.ppy")).toBe(true);
+    expect(isPpyPath("SUB/EXP.PPY")).toBe(true);
+    expect(isPpyPath("helper.py")).toBe(false);
+    expect(isPpyPath(null)).toBe(false);
+
+    const src = [
+      "# %% [markdown] Wstęp",
+      "# # Pomiar przyspieszenia",
+      "",
+      "# %% Dane",
+      "export g = 9.81 [m/s^2]",
+      "h = 5 [m]",
+      "",
+      "# %%",
+      "v = (2 * g * h)^0.5",
+      "",
+    ].join("\n");
+
+    const cells = parsePpyCellsForContext(src);
+    expect(cells).toHaveLength(3);
+    expect(cells[0]).toMatchObject({ index: 0, number: 1, kind: "markdown", title: "Wstęp", preview: "# Pomiar przyspieszenia" });
+    expect(cells[1]).toMatchObject({ index: 1, number: 2, kind: "code", title: "Dane", preview: "export g = 9.81 [m/s^2]" });
+    expect(cells[2]).toMatchObject({ index: 2, number: 3, kind: "code", title: "", preview: "v = (2 * g * h)^0.5" });
+  });
+
+  it("formats compact cell ranges and attachment labels", () => {
+    expect(formatCellNumberRanges([1, 2, 3, 5, 7, 8])).toBe("1-3, 5, 7-8");
+    expect(formatCellNumberRanges([3, 1, 3])).toBe("1, 3");
+    expect(formatAttachedFileLabel("lab.ppy", undefined, 4)).toBe("lab.ppy");
+    expect(formatAttachedFileLabel("lab.ppy", [0, 1, 2, 3], 4)).toBe("lab.ppy");
+    expect(formatAttachedFileLabel("lab.ppy", [2], 4)).toBe("lab.ppy (cell 3)");
+    expect(formatAttachedFileLabel("lab.ppy", [0, 1, 3], 4)).toBe("lab.ppy (cells 1-2, 4)");
+    expect(formatAttachedFileLabel("lab.ppy", [], 4)).toBe("lab.ppy (0 cells)");
+  });
+
+  it("builds full .ppy content by default and partial excerpts when specific cells are selected", () => {
+    const src = [
+      "# %% Pomiary",
+      "x = 1 [m]",
+      "",
+      "# %% [markdown] Opis",
+      "# Krótki opis",
+      "",
+      "# %% Wyniki",
+      "y = 2 * x",
+      "",
+    ].join("\n");
+
+    // Default (undefined): full raw file
+    const fullDefault = buildPpyContextContent(src, undefined);
+    expect(fullDefault.isPartial).toBe(false);
+    expect(fullDefault.content).toBe(src);
+    expect(fullDefault.selectedNumbers).toEqual([1, 2, 3]);
+
+    // All cells selected: full raw file
+    const fullAll = buildPpyContextContent(src, [0, 1, 2]);
+    expect(fullAll.isPartial).toBe(false);
+    expect(fullAll.content).toBe(src);
+
+    // Subset: cells 1 and 3 only
+    const partial = buildPpyContextContent(src, [0, 2]);
+    expect(partial.isPartial).toBe(true);
+    expect(partial.selectedNumbers).toEqual([1, 3]);
+    expect(partial.totalCount).toBe(3);
+    expect(partial.content).toContain("cells 1, 3 of 3");
+    expect(partial.content).toContain("# %% [Cell 1] Pomiary\nx = 1 [m]");
+    expect(partial.content).toContain("# %% [Cell 3] Wyniki\ny = 2 * x");
+    expect(partial.content).not.toContain("Krótki opis");
+
+    // Empty selection
+    const empty = buildPpyContextContent(src, []);
+    expect(empty.isPartial).toBe(true);
+    expect(empty.selectedNumbers).toEqual([]);
+    expect(empty.content).toBe("");
   });
 });

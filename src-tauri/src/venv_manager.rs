@@ -314,12 +314,40 @@ pub(crate) async fn set_file_interpreter(
 }
 
 const MANAGED_PYTHON_VERSION: &str = "3.12";
-const MANAGED_BASE_PACKAGES: &[&str] = &[
+pub(crate) const MANAGED_BASE_PACKAGES: &[&str] = &[
     "numpy>=2.2.6",
     "matplotlib>=3.10.9",
     "pint>=0.24.4",
+    "sympy>=1.13.0",
+    "lark>=1.1.9",
     "black>=24.0.0",
 ];
+
+fn install_base_packages_into_venv(uv_opt: Option<&Path>, py_exe: &Path) -> Result<(), String> {
+    let output = if let Some(uv) = uv_opt {
+        let mut cmd = Command::new(uv);
+        cmd.arg("pip").arg("install").arg("--python").arg(py_exe);
+        for pkg in MANAGED_BASE_PACKAGES {
+            cmd.arg(pkg);
+        }
+        cmd.output()
+            .map_err(|e| format!("Failed to run `uv pip install`: {e}"))?
+    } else {
+        let mut cmd = Command::new(py_exe);
+        cmd.arg("-m").arg("pip").arg("install");
+        for pkg in MANAGED_BASE_PACKAGES {
+            cmd.arg(pkg);
+        }
+        cmd.output()
+            .map_err(|e| format!("Failed to run `pip install`: {e}"))?
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Base package installation failed: {stderr}"));
+    }
+    Ok(())
+}
 
 pub(crate) fn managed_runtime_dir() -> Option<PathBuf> {
     home_dir_path().map(|h| h.join(".physpy").join("runtime"))
@@ -335,6 +363,13 @@ pub(crate) fn managed_python_install_dir() -> Option<PathBuf> {
 
 pub(crate) fn managed_ready_marker() -> Option<PathBuf> {
     managed_runtime_dir().map(|d| d.join(".ready"))
+}
+
+pub(crate) fn managed_ready_signature() -> String {
+    format!(
+        "{MANAGED_PYTHON_VERSION}\n{}\n",
+        MANAGED_BASE_PACKAGES.join("\n")
+    )
 }
 
 pub(crate) fn managed_python_exe() -> Option<PathBuf> {
@@ -433,7 +468,11 @@ pub(crate) async fn check_managed_python_status() -> Result<ManagedPythonStatus,
         let venv_dir = managed_venv_dir()
             .ok_or_else(|| "Cannot determine home directory for ~/.physpy/runtime".to_string())?;
         let py_exe = managed_python_exe();
-        let marker_ok = managed_ready_marker().map(|m| m.is_file()).unwrap_or(false);
+        let expected_sig = managed_ready_signature();
+        let marker_ok = managed_ready_marker()
+            .and_then(|m| std::fs::read_to_string(m).ok())
+            .map(|content| content == expected_sig)
+            .unwrap_or(false);
         let ready = py_exe.is_some() && marker_ok;
         Ok(ManagedPythonStatus {
             ready,
@@ -565,33 +604,16 @@ pub(crate) async fn setup_managed_python(
         emit_managed_progress(
             &app,
             "packages",
-            "Installing scientific packages (numpy, matplotlib, pint, black)…",
+            "Installing scientific packages (numpy, matplotlib, pint, sympy, lark, black)…",
             75,
             false,
             None,
         );
-        let mut pip_cmd = Command::new(&uv);
-        pip_cmd
-            .arg("pip")
-            .arg("install")
-            .arg("--python")
-            .arg(&venv_py);
-        for pkg in MANAGED_BASE_PACKAGES {
-            pip_cmd.arg(pkg);
-        }
-        let pip_out = pip_cmd
-            .output()
-            .map_err(|e| fail("packages", format!("Failed to run `uv pip install`: {e}")))?;
-        if !pip_out.status.success() {
-            let stderr = String::from_utf8_lossy(&pip_out.stderr);
-            return Err(fail(
-                "packages",
-                format!("Package installation failed: {stderr}"),
-            ));
-        }
+        install_base_packages_into_venv(Some(&uv), &venv_py)
+            .map_err(|e| fail("packages", e))?;
 
         emit_managed_progress(&app, "verify", "Verifying built-in Python…", 95, false, None);
-        std::fs::write(&ready_marker, format!("{MANAGED_PYTHON_VERSION}\n")).map_err(|e| {
+        std::fs::write(&ready_marker, managed_ready_signature()).map_err(|e| {
             fail("verify", format!("Failed to write ready marker: {e}"))
         })?;
 
@@ -685,6 +707,15 @@ pub(crate) async fn create_venv(
 
         let py_exe = get_python_exe_in_venv(&target_dir)
             .ok_or_else(|| format!("Created venv but python executable not found in {}", target_dir.display()))?;
+
+        crate::logger::info(
+            "venv",
+            &format!(
+                "Installing PhysPy base packages into {}",
+                target_dir.display()
+            ),
+        );
+        install_base_packages_into_venv(uv_opt.as_deref(), &py_exe)?;
 
         let info = probe_python(&py_exe.to_string_lossy())?;
 

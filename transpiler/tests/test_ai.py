@@ -7,7 +7,17 @@ import json
 import urllib.error
 import urllib.request
 
-from physpy.ai import build_user_message, call_gemini, call_gemini_chat, list_gemini_models
+from physpy import transpile
+from physpy.ai import (
+    PHYSPY_CHAT_SYSTEM_PROMPT,
+    PHYSPY_SYSTEM_PROMPT,
+    build_user_message,
+    call_gemini,
+    call_gemini_chat,
+    list_gemini_models,
+    sanitize_markdown_physpy_blocks,
+    sanitize_physpy_subscripts,
+)
 
 
 def test_call_gemini_requires_api_key(monkeypatch):
@@ -240,3 +250,166 @@ def test_call_gemini_chat_includes_context_files(monkeypatch):
     assert "\\section{Intro}" in sys_text
     assert "### Attached file: `data/vals.csv`" in sys_text
     assert "physpy-edit" in sys_text
+
+
+def test_system_prompts_forbid_braced_subscripts():
+    assert "\\u_ta" in PHYSPY_SYSTEM_PROMPT
+    assert "\\u_{ta}" in PHYSPY_SYSTEM_PROMPT
+    assert "\\u_ta" in PHYSPY_CHAT_SYSTEM_PROMPT
+    assert "\\u_{ta}" in PHYSPY_CHAT_SYSTEM_PROMPT
+
+
+def test_sanitize_physpy_subscripts_fixes_braced_variants_and_transpiles():
+    src = (
+        "export \\u_{ta} = 0.05\n"
+        "\\rho_{max} = 1000\n"
+        "\\Delta_{T} = 12.5\n"
+        "\\bar{u}_{ta} = 3.0\n"
+        "\\bar{u_{a}} = 4.0\n"
+        "\\u_{\\bar{t}} = 5.0\n"
+        "\\nabla_{\\theta} = 6.0\n"
+        "\\u_{\\mathrm{ta}} = \\u_{ta} + 1\n"
+        "\\v_{\\text{max}} = 20\n"
+        "\\v_{\\max} = 21\n"
+        "\\u_\\mathrm{eff} = 7\n"
+        "\\u_{t, a} = 8\n"
+        "\\u_{t_{a}} = 9\n"
+        "\\sigma_{x}_{0} = 10\n"
+        "\\u_{\\alpha\\beta} = 11\n"
+        "\\u_{\\alpha t} = 12\n"
+        "k_{ta} = 13\n"
+    )
+    cleaned = sanitize_physpy_subscripts(src)
+    assert cleaned == (
+        "export \\u_ta = 0.05\n"
+        "\\rho_max = 1000\n"
+        "\\Delta_T = 12.5\n"
+        "\\bar{u}_ta = 3.0\n"
+        "\\bar{u_a} = 4.0\n"
+        "\\u_\\bar{t} = 5.0\n"
+        "\\nabla_\\theta = 6.0\n"
+        "\\u_ta = \\u_ta + 1\n"
+        "\\v_max = 20\n"
+        "\\v_max = 21\n"
+        "\\u_eff = 7\n"
+        "\\u_t_a = 8\n"
+        "\\u_t_a = 9\n"
+        "\\sigma_x_0 = 10\n"
+        "\\u_\\alpha_\\beta = 11\n"
+        "\\u_\\alpha_t = 12\n"
+        "k_ta = 13\n"
+    )
+    # Strip export for standalone transpile check
+    compiled = transpile(cleaned.replace("export ", ""))
+    ns: dict = {}
+    exec(compile(compiled, "<sanitized>", "exec"), ns)
+    assert ns["u_ta"] == 1.05
+    assert ns["k_ta"] == 13
+    assert ns["ρ_max"] == 1000
+
+
+def test_sanitize_physpy_subscripts_preserves_strings_comments_and_valid_syntax():
+    src = (
+        "# comment with \\u_{ta} stays untouched\n"
+        'label = r"$u_{ta}$ and $\\rho_{max}$"\n'
+        'plain = "\\u_{ta}"\n'
+        "\\const{k_B}\n"
+        "\\u_\\bar{t} = 1\n"
+        'd = {"a": 1}\n'
+        's1 = f"val_{x}"\n'
+        's2 = f"$u_{{ta}} = {\\u_{ta}:.2f}$"\n'
+        's3 = f"{x:_{width}}"\n'
+        "bad_expr = \\u_{a + b}\n"
+    )
+    cleaned = sanitize_physpy_subscripts(src)
+    assert cleaned == (
+        "# comment with \\u_{ta} stays untouched\n"
+        'label = r"$u_{ta}$ and $\\rho_{max}$"\n'
+        'plain = "\\u_{ta}"\n'
+        "\\const{k_B}\n"
+        "\\u_\\bar{t} = 1\n"
+        'd = {"a": 1}\n'
+        's1 = f"val_{x}"\n'
+        's2 = f"$u_{{ta}} = {\\u_ta:.2f}$"\n'
+        's3 = f"{x:_{width}}"\n'
+        "bad_expr = \\u_{a + b}\n"
+    )
+
+
+def test_sanitize_markdown_physpy_blocks_only_touches_code_blocks():
+    md = (
+        "Wzór w tekście: $u_{ta} = \\sqrt{\\rho_{max}}$.\n\n"
+        "```physpy\n"
+        "\\u_{ta} = 0.2 [s]\n"
+        'print(r"$u_{ta}$")\n'
+        "```\n\n"
+        "```latex\n"
+        "\\u_{ta} = 0.2\n"
+        "```\n\n"
+        '```physpy-edit path="lab.ppy"\n'
+        "\\rho_{max} = 5\n"
+        "```\n\n"
+        '```physpy-edit path="report.tex"\n'
+        "u_{ta} = 5\n"
+        "```\n"
+    )
+    cleaned = sanitize_markdown_physpy_blocks(md)
+    assert "$u_{ta} = \\sqrt{\\rho_{max}}$" in cleaned
+    assert "```physpy\n\\u_ta = 0.2 [s]\nprint(r\"$u_{ta}$\")\n```" in cleaned
+    assert "```latex\n\\u_{ta} = 0.2\n```" in cleaned
+    assert '```physpy-edit path="lab.ppy"\n\\rho_max = 5\n```' in cleaned
+    assert '```physpy-edit path="report.tex"\nu_{ta} = 5\n```' in cleaned
+
+
+def test_call_gemini_sanitizes_braced_subscripts_in_response(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            payload = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "code": "\\u_{ta} = 0.05 [s]\n\\bar{u}_{a} = \\u_{ta} * 2",
+                                            "explanation": "Obliczono niepewność.",
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=180, context=None: FakeResponse())
+    res = call_gemini({"api_key": "test-key", "prompt": "oblicz u_ta", "cell_source": ""})
+    assert res["ok"] is True
+    assert res["code"] == "\\u_ta = 0.05 [s]\n\\bar{u}_a = \\u_ta * 2"
+
+
+def test_call_gemini_chat_sanitizes_physpy_blocks_but_keeps_katex(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            reply = "Użyj $u_{ta}$:\n\n```physpy\n\\u_{ta} = 0.1 [s]\n```\n"
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": reply}]}}]}).encode("utf-8")
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=180, context=None: FakeResponse())
+    res = call_gemini_chat({"api_key": "test-key", "messages": [{"role": "user", "content": "kod"}]})
+    assert res["ok"] is True
+    assert "$u_{ta}$" in res["reply"]
+    assert "\\u_ta = 0.1 [s]" in res["reply"]

@@ -19,6 +19,7 @@ import {
   validateAdminUpdateBody,
   validateRemoteConfigUpdateBody,
 } from "./adminHelpers.js";
+import { sanitizeAiChatMarkdown, sanitizePhyspySubscripts } from "./physpySanitize.js";
 
 initializeApp();
 
@@ -577,7 +578,7 @@ const PHYSPY_SYSTEM_PROMPT = [
   "- Built-in CODATA/SI constants use `\\const{name}` (e.g. `\\const{g}`, `\\const{c}`, `\\const{R}`, `\\const{k_B}`).",
   "- Measurements with uncertainty: `Pomiar(val, u)` with automatic uncertainty propagation (`+`, `-`, `*`, `/`) and `.to('unit')` / `-> [unit]`.",
   "- Data structures: `struct Name:` creates a `@dataclass` with optional unit enforcement `field: [unit]`.",
-  "- Greek & subscript identifiers use TeX escapes: `\\alpha`, `\\rho_0`, `\\Delta_T`, `\\bar{x}`, `\\vec{v}`, `\\i`.",
+  "- Greek, accent & subscript identifiers use TeX escapes WITHOUT curly braces on subscripts: `\\alpha`, `\\rho_0`, `\\u_ta`, `\\v_max`, `\\Delta_T`, `\\bar{u}_a`, `\\u_\\bar{t}`, `\\vec{v}`, `\\i`. NEVER write braced subscripts like `\\u_{ta}`, `\\rho_{max}`, or `\\bar{u}_{a}` in PhysPy code — only accents (`\\bar{x}`, `\\hat{p}`, `\\vec{v}`, `\\dot{q}`, `\\ddot{q}`, `\\tilde{y}`, `\\prime{x}`, `\\dprime{x}`) and `\\const{name}` use `{...}`.",
   "- Matrices: `M = mat[1, 2; 3, 4]`; percentages: `5%` (`0.05`); powers: `x^2`; implicit multiplication: `2\\pi r`; pipe operator: `x |> fn`.",
   "- Cell isolation: only `export x = ...`, `export const name = ...`, `export struct ...`, or `export import ...` persist across cells.",
   "- Plots MUST use PhysPy's `plot plt`, `plot fig`, or `plot ax` statement (rendered inline as PNG — never call `fig.plot(...)` or `plt.show()`).",
@@ -936,8 +937,11 @@ export const cloudAiAssist = onRequest(
 
       await recordAiUsage(decoded.uid, "assist", model, usage);
 
+      const rawCode = typeof parsed.code === "string" ? parsed.code : cellSource;
+      const finalCode = mode === "code" ? sanitizePhyspySubscripts(rawCode) : rawCode;
+
       res.status(200).json({
-        code: typeof parsed.code === "string" ? parsed.code : cellSource,
+        code: finalCode,
         explanation: typeof parsed.explanation === "string" ? parsed.explanation : "",
         model,
         input_tokens: usage.input_tokens,
@@ -1091,7 +1095,7 @@ export const cloudAiChat = onRequest(
       await recordAiUsage(decoded.uid, "chat", model, usage);
 
       res.status(200).json({
-        reply: text,
+        reply: sanitizeAiChatMarkdown(text),
         model,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,

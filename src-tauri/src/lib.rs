@@ -421,6 +421,16 @@ ai:
         assert_eq!(venv_dir, runtime_dir.join(".venv"));
         let uv = find_uv_exe();
         assert!(uv.is_some(), "uv sidecar or system uv should be found");
+        assert!(
+            MANAGED_BASE_PACKAGES.iter().any(|p| p.starts_with("sympy")),
+            "MANAGED_BASE_PACKAGES should include sympy"
+        );
+        assert!(
+            MANAGED_BASE_PACKAGES.iter().any(|p| p.starts_with("lark")),
+            "MANAGED_BASE_PACKAGES should include lark"
+        );
+        let sig = managed_ready_signature();
+        assert!(sig.contains("sympy") && sig.contains("lark"));
     }
 
     #[test]

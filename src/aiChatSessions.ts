@@ -5,6 +5,11 @@ export interface AiChatSession {
   title: string;
   messages: backend.AiChatMessage[];
   attachedFiles?: string[];
+  /**
+   * Optional per-attached-.ppy-file cell filter (sorted unique 0-based cell indices).
+   * When omitted/undefined for a file key, the entire file is included (default).
+   */
+  attachedFileCells?: Record<string, number[]>;
   appliedEdits?: Record<string, string>;
   createdAt: number;
   updatedAt?: number;

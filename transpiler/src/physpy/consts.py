@@ -155,6 +155,7 @@ class ConstTransformer(ast.NodeTransformer):
         super().__init__()
         self.consts: set[str] = set(predeclared_consts or ())
         self.redeclarable_consts: set[str] = set(redeclarable_consts or ())
+        self.exported_consts: set[str] = set()
 
     def _guard_name(self, name: str, node: ast.AST) -> None:
         if name in self.consts:
@@ -194,6 +195,7 @@ class ConstTransformer(ast.NodeTransformer):
                 self.consts.update(names)
                 out.append(raw_stmt)
                 if is_also_exported:
+                    self.exported_consts.update(names)
                     out.append(_const_set_update(names, raw_stmt))
                 continue
 

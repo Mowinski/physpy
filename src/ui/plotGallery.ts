@@ -163,6 +163,123 @@ export function computeBoxZoomAxesTarget(params: {
   };
 }
 
+/**
+ * Computes new Matplotlib axis limits for a cursor-anchored mouse wheel zoom
+ * (factor < 1 zooms in, factor > 1 zooms out). Always updates xlim/ylim cleanly
+ * instead of CSS-scaling the image bitmap.
+ */
+export function computeWheelZoomAxesTarget(params: {
+  normX: number;
+  normY: number;
+  factor: number;
+  axes: backend.PlotAxesMeta[];
+}): BoxZoomAxesTarget | null {
+  const { normX, normY, factor, axes } = params;
+  if (!axes.length || !Number.isFinite(factor) || factor <= 0 || factor === 1) return null;
+
+  let axIdx = axes.findIndex(
+    (ax) => normX >= ax.left && normX <= ax.right && normY >= ax.top && normY <= ax.bottom,
+  );
+  const insideAxes = axIdx >= 0;
+  if (axIdx < 0) axIdx = 0;
+
+  const ax = axes[axIdx];
+  const w = ax.right - ax.left;
+  const h = ax.bottom - ax.top;
+  if (w <= 0 || h <= 0) return null;
+
+  const u = insideAxes ? Math.max(0, Math.min(1, (normX - ax.left) / w)) : 0.5;
+  const v = insideAxes ? Math.max(0, Math.min(1, (ax.bottom - normY) / h)) : 0.5;
+
+  const scaleAxis = (lim: [number, number], frac: number, isLog: boolean): [number, number] | null => {
+    const [a0, a1] = lim;
+    if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 === a1) return null;
+    if (isLog && a0 > 0 && a1 > 0) {
+      const l0 = Math.log10(a0);
+      const l1 = Math.log10(a1);
+      const lc = l0 + frac * (l1 - l0);
+      const n0 = 10 ** (lc - (lc - l0) * factor);
+      const n1 = 10 ** (lc + (l1 - lc) * factor);
+      return Number.isFinite(n0) && Number.isFinite(n1) && n0 !== n1 ? [n0, n1] : null;
+    }
+    const c = a0 + frac * (a1 - a0);
+    const n0 = c - (c - a0) * factor;
+    const n1 = c + (a1 - c) * factor;
+    return Number.isFinite(n0) && Number.isFinite(n1) && n0 !== n1 ? [n0, n1] : null;
+  };
+
+  const nextX = scaleAxis(ax.xlim, u, ax.xscale === "log");
+  const nextY = scaleAxis(ax.ylim, v, ax.yscale === "log");
+  if (!nextX || !nextY) return null;
+
+  return {
+    axIdx,
+    xlim: nextX,
+    ylim: nextY,
+    snippet: buildSetLimitsSnippet(axIdx, nextX, nextY),
+  };
+}
+
+/**
+ * Computes new Matplotlib axis limits after dragging in Pan mode.
+ */
+export function computePanAxesTarget(params: {
+  startNormX: number;
+  startNormY: number;
+  curNormX: number;
+  curNormY: number;
+  axes: backend.PlotAxesMeta[];
+}): BoxZoomAxesTarget | null {
+  const { startNormX, startNormY, curNormX, curNormY, axes } = params;
+  if (!axes.length) return null;
+
+  let axIdx = axes.findIndex(
+    (ax) =>
+      startNormX >= ax.left &&
+      startNormX <= ax.right &&
+      startNormY >= ax.top &&
+      startNormY <= ax.bottom,
+  );
+  if (axIdx < 0) axIdx = 0;
+
+  const ax = axes[axIdx];
+  const w = ax.right - ax.left;
+  const h = ax.bottom - ax.top;
+  if (w <= 0 || h <= 0) return null;
+
+  const du = (curNormX - startNormX) / w;
+  const dv = (startNormY - curNormY) / h; // normalized Y goes top->bottom, data Y goes bottom->top
+  if (Math.abs(du) < 1e-4 && Math.abs(dv) < 1e-4) return null;
+
+  const shiftAxis = (lim: [number, number], deltaFrac: number, isLog: boolean): [number, number] | null => {
+    const [a0, a1] = lim;
+    if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 === a1) return null;
+    if (isLog && a0 > 0 && a1 > 0) {
+      const l0 = Math.log10(a0);
+      const l1 = Math.log10(a1);
+      const shift = deltaFrac * (l1 - l0);
+      const n0 = 10 ** (l0 - shift);
+      const n1 = 10 ** (l1 - shift);
+      return Number.isFinite(n0) && Number.isFinite(n1) && n0 !== n1 ? [n0, n1] : null;
+    }
+    const shift = deltaFrac * (a1 - a0);
+    const n0 = a0 - shift;
+    const n1 = a1 - shift;
+    return Number.isFinite(n0) && Number.isFinite(n1) && n0 !== n1 ? [n0, n1] : null;
+  };
+
+  const nextX = shiftAxis(ax.xlim, du, ax.xscale === "log");
+  const nextY = shiftAxis(ax.ylim, dv, ax.yscale === "log");
+  if (!nextX || !nextY) return null;
+
+  return {
+    axIdx,
+    xlim: nextX,
+    ylim: nextY,
+    snippet: buildSetLimitsSnippet(axIdx, nextX, nextY),
+  };
+}
+
 export function computeBoxZoomTransform(params: {
   currentScale: number;
   currentTx: number;
@@ -534,6 +651,15 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       : `${dragHint} · Wheel to zoom`;
   }
 
+  function syncReplToggleButton(): void {
+    const btnRepl = document.getElementById("btn-lb-toggle-repl") as HTMLButtonElement | null;
+    const replAside = document.getElementById("plot-lightbox-repl");
+    if (!btnRepl || !replAside) return;
+    const isOpen = !replAside.hidden;
+    btnRepl.classList.toggle("is-active", isOpen);
+    btnRepl.setAttribute("aria-pressed", String(isOpen));
+  }
+
   function syncZoomBackButton(): void {
     const btnBack = document.getElementById("btn-lb-zoom-back") as HTMLButtonElement | null;
     if (!btnBack) return;
@@ -571,6 +697,10 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     const titleIn = $<HTMLInputElement>("plot-qc-title");
     const xlabelIn = $<HTMLInputElement>("plot-qc-xlabel");
     const ylabelIn = $<HTMLInputElement>("plot-qc-ylabel");
+    const xminIn = document.getElementById("plot-qc-xmin") as HTMLInputElement | null;
+    const xmaxIn = document.getElementById("plot-qc-xmax") as HTMLInputElement | null;
+    const yminIn = document.getElementById("plot-qc-ymin") as HTMLInputElement | null;
+    const ymaxIn = document.getElementById("plot-qc-ymax") as HTMLInputElement | null;
     const seriesWrap = $("plot-qc-series-wrap");
     const btnGrid = $<HTMLButtonElement>("plot-qc-grid");
     const btnXScale = $<HTMLButtonElement>("plot-qc-xscale");
@@ -589,6 +719,10 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     titleIn.disabled = disabled;
     xlabelIn.disabled = disabled;
     ylabelIn.disabled = disabled;
+    if (xminIn) xminIn.disabled = disabled;
+    if (xmaxIn) xmaxIn.disabled = disabled;
+    if (yminIn) yminIn.disabled = disabled;
+    if (ymaxIn) ymaxIn.disabled = disabled;
     btnGrid.disabled = disabled;
     btnXScale.disabled = disabled;
     btnYScale.disabled = disabled;
@@ -596,6 +730,10 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     selFont.disabled = disabled;
 
     if (!ax) {
+      if (xminIn) xminIn.value = "";
+      if (xmaxIn) xmaxIn.value = "";
+      if (yminIn) yminIn.value = "";
+      if (ymaxIn) ymaxIn.value = "";
       seriesWrap.hidden = true;
       seriesWrap.innerHTML = "";
       return;
@@ -609,6 +747,18 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     }
     if (document.activeElement !== ylabelIn) {
       ylabelIn.value = ax.ylabel ?? "";
+    }
+    if (xminIn && document.activeElement !== xminIn) {
+      xminIn.value = formatPyLimit(ax.xlim[0], ax.xlim[1]);
+    }
+    if (xmaxIn && document.activeElement !== xmaxIn) {
+      xmaxIn.value = formatPyLimit(ax.xlim[1], ax.xlim[0]);
+    }
+    if (yminIn && document.activeElement !== yminIn) {
+      yminIn.value = formatPyLimit(ax.ylim[0], ax.ylim[1]);
+    }
+    if (ymaxIn && document.activeElement !== ymaxIn) {
+      ymaxIn.value = formatPyLimit(ax.ylim[1], ax.ylim[0]);
     }
 
     const seriesList = ax.series ?? [];
@@ -965,6 +1115,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     $("plot-lb-zoom-box").hidden = true;
 
     renderPlotReplPanel();
+    syncReplToggleButton();
 
     if (plotId && backend.inTauri) {
       void backend.checkPlotAvailable(plotId).then((avail) => {
@@ -1073,14 +1224,51 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       syncBoxZoomModeUI();
     });
 
+    const recordAxesUndoSnapshot = (axIdx: number): void => {
+      const plotId = lbState?.meta?.plot_id;
+      const prevAx = lbState?.meta?.axes?.[axIdx];
+      if (!plotId || !prevAx || !lbState?.meta) return;
+      let st = plotReplStates.get(plotId);
+      if (!st) {
+        st = {
+          b64: lbState.b64,
+          meta: lbState.meta,
+          history: [],
+          logs: [],
+          axesZoomStack: [],
+          initialAxesLimits: new Map(),
+        };
+        plotReplStates.set(plotId, st);
+      }
+      if (!st.initialAxesLimits.has(axIdx)) {
+        st.initialAxesLimits.set(axIdx, {
+          xlim: [prevAx.xlim[0], prevAx.xlim[1]],
+          ylim: [prevAx.ylim[0], prevAx.ylim[1]],
+        });
+      }
+      st.axesZoomStack.push({
+        axIdx,
+        xlim: [prevAx.xlim[0], prevAx.xlim[1]],
+        ylim: [prevAx.ylim[0], prevAx.ylim[1]],
+      });
+    };
+
+    const showLockedZoomHint = () => {
+      const msg = "Uruchom komórkę (▶ Run), aby przybliżać osie (set_xlim / set_ylim).";
+      coordsEl.textContent = msg;
+      deps.setStatus(msg);
+    };
+
     let dragging = false;
     let measuring = false;
     let boxZooming = false;
     let spaceHeld = false;
     let dragStartX = 0;
     let dragStartY = 0;
-    let origTx = 0;
-    let origTy = 0;
+    let panStartNormX = 0;
+    let panStartNormY = 0;
+    let panCurNormX = 0;
+    let panCurNormY = 0;
     let measureStartNormX = 0;
     let measureStartNormY = 0;
     let measureStartPxX = 0;
@@ -1093,6 +1281,10 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     let zoomStartNormY = 0;
     let zoomCurNormX = 0;
     let zoomCurNormY = 0;
+    let wheelPendingFactor = 1;
+    let wheelNormX = 0.5;
+    let wheelNormY = 0.5;
+    let wheelTimer: number | undefined;
 
     dialog.addEventListener("cancel", (e) => {
       if (boxZooming) {
@@ -1125,16 +1317,50 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       (e) => {
         if (!lbState) return;
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-        const nextScale = Math.max(0.5, Math.min(32, lbState.scale * factor));
-        const rect = stage.getBoundingClientRect();
-        const cx = e.clientX - (rect.left + rect.width / 2);
-        const cy = e.clientY - (rect.top + rect.height / 2);
-        const ratio = nextScale / lbState.scale;
-        lbState.tx = cx - (cx - lbState.tx) * ratio;
-        lbState.ty = cy - (cy - lbState.ty) * ratio;
-        lbState.scale = nextScale;
-        applyTransform();
+        const plotId = lbState.meta?.plot_id;
+        if (!lbState.isEditable || !plotId || !backend.inTauri || !lbState.meta?.axes?.length) {
+          showLockedZoomHint();
+          return;
+        }
+        if (plotReplBusy) return;
+
+        const imgRect = img.getBoundingClientRect();
+        if (imgRect.width <= 0 || imgRect.height <= 0) return;
+        wheelNormX = (e.clientX - imgRect.left) / imgRect.width;
+        wheelNormY = (e.clientY - imgRect.top) / imgRect.height;
+        const stepFactor = e.deltaY < 0 ? 1 / 1.2 : 1.2;
+        wheelPendingFactor = Math.max(0.05, Math.min(20, wheelPendingFactor * stepFactor));
+
+        const preview = computeWheelZoomAxesTarget({
+          normX: wheelNormX,
+          normY: wheelNormY,
+          factor: wheelPendingFactor,
+          axes: lbState.meta.axes,
+        });
+        if (preview) {
+          const xMin = Math.min(preview.xlim[0], preview.xlim[1]);
+          const xMax = Math.max(preview.xlim[0], preview.xlim[1]);
+          const yMin = Math.min(preview.ylim[0], preview.ylim[1]);
+          const yMax = Math.max(preview.ylim[0], preview.ylim[1]);
+          coordsEl.textContent = `Zoom: x ∈ [${formatCoordVal(xMin)}, ${formatCoordVal(xMax)}], y ∈ [${formatCoordVal(yMin)}, ${formatCoordVal(yMax)}]`;
+        }
+
+        clearTimeout(wheelTimer);
+        wheelTimer = window.setTimeout(() => {
+          const factorToApply = wheelPendingFactor;
+          wheelPendingFactor = 1;
+          if (!lbState || !lbState.isEditable || !lbState.meta?.axes?.length || plotReplBusy) return;
+          const target = computeWheelZoomAxesTarget({
+            normX: wheelNormX,
+            normY: wheelNormY,
+            factor: factorToApply,
+            axes: lbState.meta.axes,
+          });
+          if (!target) return;
+          recordAxesUndoSnapshot(target.axIdx);
+          resetVisualTransform();
+          void runPlotReplSnippet(target.snippet);
+        }, 110);
       },
       { passive: false },
     );
@@ -1145,19 +1371,27 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
 
     stage.addEventListener("mousedown", (e) => {
       if (!lbState) return;
+      const imgRect = img.getBoundingClientRect();
       if (e.button === 1 || (e.button === 0 && spaceHeld)) {
         e.preventDefault();
+        if (!lbState.isEditable || !lbState.meta?.plot_id || !lbState.meta?.axes?.length) {
+          showLockedZoomHint();
+          return;
+        }
         dragging = true;
         stage.classList.add("is-panning");
         dragStartX = e.clientX;
         dragStartY = e.clientY;
-        origTx = lbState.tx;
-        origTy = lbState.ty;
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          panStartNormX = (e.clientX - imgRect.left) / imgRect.width;
+          panStartNormY = (e.clientY - imgRect.top) / imgRect.height;
+          panCurNormX = panStartNormX;
+          panCurNormY = panStartNormY;
+        }
         return;
       }
       if (e.button !== 0) return;
 
-      const imgRect = img.getBoundingClientRect();
       if (e.shiftKey && imgRect.width > 0 && imgRect.height > 0) {
         measuring = true;
         measureStartNormX = (e.clientX - imgRect.left) / imgRect.width;
@@ -1188,21 +1422,45 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
         zoomBox.style.width = "0px";
         zoomBox.style.height = "0px";
       } else {
+        if (!lbState.isEditable || !lbState.meta?.plot_id || !lbState.meta?.axes?.length) {
+          showLockedZoomHint();
+          return;
+        }
         dragging = true;
         stage.classList.add("is-panning");
         dragStartX = e.clientX;
         dragStartY = e.clientY;
-        origTx = lbState.tx;
-        origTy = lbState.ty;
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          panStartNormX = (e.clientX - imgRect.left) / imgRect.width;
+          panStartNormY = (e.clientY - imgRect.top) / imgRect.height;
+          panCurNormX = panStartNormX;
+          panCurNormY = panStartNormY;
+        }
       }
     });
 
     window.addEventListener("mousemove", (e) => {
       if (!lbState || !dialog.open) return;
       if (dragging) {
-        lbState.tx = origTx + (e.clientX - dragStartX);
-        lbState.ty = origTy + (e.clientY - dragStartY);
-        applyTransform();
+        const imgRect = img.getBoundingClientRect();
+        if (imgRect.width > 0 && imgRect.height > 0 && lbState.meta?.axes?.length) {
+          panCurNormX = panStartNormX + (e.clientX - dragStartX) / imgRect.width;
+          panCurNormY = panStartNormY + (e.clientY - dragStartY) / imgRect.height;
+          const panPreview = computePanAxesTarget({
+            startNormX: panStartNormX,
+            startNormY: panStartNormY,
+            curNormX: panCurNormX,
+            curNormY: panCurNormY,
+            axes: lbState.meta.axes,
+          });
+          if (panPreview) {
+            const xMin = Math.min(panPreview.xlim[0], panPreview.xlim[1]);
+            const xMax = Math.max(panPreview.xlim[0], panPreview.xlim[1]);
+            const yMin = Math.min(panPreview.ylim[0], panPreview.ylim[1]);
+            const yMax = Math.max(panPreview.ylim[0], panPreview.ylim[1]);
+            coordsEl.textContent = `Pan: x ∈ [${formatCoordVal(xMin)}, ${formatCoordVal(xMax)}], y ∈ [${formatCoordVal(yMin)}, ${formatCoordVal(yMax)}]`;
+          }
+        }
         return;
       }
 
@@ -1297,90 +1555,56 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       if (boxZooming && lbState) {
         boxZooming = false;
         zoomBox.hidden = true;
-        const stageRect = stage.getBoundingClientRect();
-        const selLeft = Math.min(zoomStartStageX, zoomCurStageX);
-        const selTop = Math.min(zoomStartStageY, zoomCurStageY);
         const selWidth = Math.abs(zoomCurStageX - zoomStartStageX);
         const selHeight = Math.abs(zoomCurStageY - zoomStartStageY);
 
         if (selWidth >= 8 && selHeight >= 8) {
           const plotId = lbState.meta?.plot_id;
-          const axesTarget =
-            lbState.isEditable &&
-            plotId &&
-            backend.inTauri &&
-            !plotReplBusy &&
-            lbState.meta?.axes?.length
-              ? computeBoxZoomAxesTarget({
-                  normLeft: zoomStartNormX,
-                  normRight: zoomCurNormX,
-                  normTop: zoomStartNormY,
-                  normBottom: zoomCurNormY,
-                  axes: lbState.meta.axes,
-                })
-              : null;
-
-          if (axesTarget && plotId && lbState.meta) {
-            let st = plotReplStates.get(plotId);
-            if (!st) {
-              st = {
-                b64: lbState.b64,
-                meta: lbState.meta,
-                history: [],
-                logs: [],
-                axesZoomStack: [],
-                initialAxesLimits: new Map(),
-              };
-              plotReplStates.set(plotId, st);
-            }
-            const prevAx = lbState.meta.axes[axesTarget.axIdx];
-            if (prevAx) {
-              if (!st.initialAxesLimits.has(axesTarget.axIdx)) {
-                st.initialAxesLimits.set(axesTarget.axIdx, {
-                  xlim: [prevAx.xlim[0], prevAx.xlim[1]],
-                  ylim: [prevAx.ylim[0], prevAx.ylim[1]],
-                });
-              }
-              st.axesZoomStack.push({
-                axIdx: axesTarget.axIdx,
-                xlim: [prevAx.xlim[0], prevAx.xlim[1]],
-                ylim: [prevAx.ylim[0], prevAx.ylim[1]],
-              });
-            }
-            // Reset any visual CSS zoom/pan since Matplotlib re-renders crisp zoomed axes
-            resetVisualTransform();
-            void runPlotReplSnippet(axesTarget.snippet);
-          } else {
-            // Fallback: instant visual SVG/canvas Box Zoom for locked/cached/non-axes plots
-            const next = computeBoxZoomTransform({
-              currentScale: lbState.scale,
-              currentTx: lbState.tx,
-              currentTy: lbState.ty,
-              stageWidth: stageRect.width,
-              stageHeight: stageRect.height,
-              selLeft,
-              selTop,
-              selWidth,
-              selHeight,
+          if (!lbState.isEditable || !plotId || !backend.inTauri || !lbState.meta?.axes?.length) {
+            showLockedZoomHint();
+          } else if (!plotReplBusy) {
+            const axesTarget = computeBoxZoomAxesTarget({
+              normLeft: zoomStartNormX,
+              normRight: zoomCurNormX,
+              normTop: zoomStartNormY,
+              normBottom: zoomCurNormY,
+              axes: lbState.meta.axes,
             });
-            if (next) {
-              lbState.visualZoomStack.push({
-                scale: lbState.scale,
-                tx: lbState.tx,
-                ty: lbState.ty,
-              });
-              lbState.scale = next.scale;
-              lbState.tx = next.tx;
-              lbState.ty = next.ty;
-              applyTransform();
-              syncZoomBackButton();
+            if (axesTarget) {
+              recordAxesUndoSnapshot(axesTarget.axIdx);
+              resetVisualTransform();
+              void runPlotReplSnippet(axesTarget.snippet);
+            } else {
+              coordsEl.textContent = defaultLightboxHint(lbState.meta);
             }
           }
         }
       }
-      if (dragging) {
+      if (dragging && lbState) {
         dragging = false;
         stage.classList.remove("is-panning");
+        if (
+          lbState.isEditable &&
+          lbState.meta?.plot_id &&
+          backend.inTauri &&
+          !plotReplBusy &&
+          lbState.meta?.axes?.length
+        ) {
+          const panTarget = computePanAxesTarget({
+            startNormX: panStartNormX,
+            startNormY: panStartNormY,
+            curNormX: panCurNormX,
+            curNormY: panCurNormY,
+            axes: lbState.meta.axes,
+          });
+          if (panTarget) {
+            recordAxesUndoSnapshot(panTarget.axIdx);
+            resetVisualTransform();
+            void runPlotReplSnippet(panTarget.snippet);
+          } else {
+            coordsEl.textContent = defaultLightboxHint(lbState.meta);
+          }
+        }
       }
       measuring = false;
     });
@@ -1443,6 +1667,7 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     $("btn-lb-toggle-repl").addEventListener("click", () => {
       const replAside = $("plot-lightbox-repl");
       replAside.hidden = !replAside.hidden;
+      syncReplToggleButton();
       if (!replAside.hidden) {
         plotReplEditorView?.focus();
       }
@@ -1485,6 +1710,68 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
     const qcTitle = $<HTMLInputElement>("plot-qc-title");
     const qcXLabel = $<HTMLInputElement>("plot-qc-xlabel");
     const qcYLabel = $<HTMLInputElement>("plot-qc-ylabel");
+    const qcXMin = document.getElementById("plot-qc-xmin") as HTMLInputElement | null;
+    const qcXMax = document.getElementById("plot-qc-xmax") as HTMLInputElement | null;
+    const qcYMin = document.getElementById("plot-qc-ymin") as HTMLInputElement | null;
+    const qcYMax = document.getElementById("plot-qc-ymax") as HTMLInputElement | null;
+
+    const parseAxisLimitInput = (raw: string): number | null => {
+      const normalized = raw.trim().replace(",", ".");
+      if (!normalized) return null;
+      const num = Number(normalized);
+      return Number.isFinite(num) ? num : null;
+    };
+
+    const applyXLimits = () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax || !qcXMin || !qcXMax) return;
+      const minRaw = qcXMin.value.trim();
+      const maxRaw = qcXMax.value.trim();
+      if (!minRaw && !maxRaw) {
+        recordAxesUndoSnapshot(0);
+        void runPlotReplSnippet("ax.autoscale(axis='x')");
+        return;
+      }
+      const nextMin = parseAxisLimitInput(minRaw) ?? ax.xlim[0];
+      const nextMax = parseAxisLimitInput(maxRaw) ?? ax.xlim[1];
+      if (nextMin === nextMax) {
+        syncPlotQuickControls();
+        return;
+      }
+      const curMinStr = formatPyLimit(ax.xlim[0], ax.xlim[1]);
+      const curMaxStr = formatPyLimit(ax.xlim[1], ax.xlim[0]);
+      const nextMinStr = formatPyLimit(nextMin, nextMax);
+      const nextMaxStr = formatPyLimit(nextMax, nextMin);
+      if (nextMinStr === curMinStr && nextMaxStr === curMaxStr) return;
+      recordAxesUndoSnapshot(0);
+      void runPlotReplSnippet(`ax.set_xlim(${nextMinStr}, ${nextMaxStr})`);
+    };
+
+    const applyYLimits = () => {
+      const ax = lbState?.meta?.axes?.[0];
+      if (!ax || !qcYMin || !qcYMax) return;
+      const minRaw = qcYMin.value.trim();
+      const maxRaw = qcYMax.value.trim();
+      if (!minRaw && !maxRaw) {
+        recordAxesUndoSnapshot(0);
+        void runPlotReplSnippet("ax.autoscale(axis='y')");
+        return;
+      }
+      const nextMin = parseAxisLimitInput(minRaw) ?? ax.ylim[0];
+      const nextMax = parseAxisLimitInput(maxRaw) ?? ax.ylim[1];
+      if (nextMin === nextMax) {
+        syncPlotQuickControls();
+        return;
+      }
+      const curMinStr = formatPyLimit(ax.ylim[0], ax.ylim[1]);
+      const curMaxStr = formatPyLimit(ax.ylim[1], ax.ylim[0]);
+      const nextMinStr = formatPyLimit(nextMin, nextMax);
+      const nextMaxStr = formatPyLimit(nextMax, nextMin);
+      if (nextMinStr === curMinStr && nextMaxStr === curMaxStr) return;
+      recordAxesUndoSnapshot(0);
+      void runPlotReplSnippet(`ax.set_ylim(${nextMinStr}, ${nextMaxStr})`);
+    };
+
     const applyTitle = () => {
       const ax = lbState?.meta?.axes?.[0];
       if (!ax || qcTitle.value === (ax.title ?? "")) return;
@@ -1501,11 +1788,17 @@ export function createPlotGalleryController(deps: PlotGalleryDeps): PlotGalleryC
       void runPlotReplSnippet(`ax.set_ylabel(${pyQuoteStr(qcYLabel.value)})`);
     };
 
-    for (const [inputEl, applyFn] of [
+    const qcBindings: Array<[HTMLInputElement | null, () => void]> = [
       [qcTitle, applyTitle],
       [qcXLabel, applyXLabel],
       [qcYLabel, applyYLabel],
-    ] as const) {
+      [qcXMin, applyXLimits],
+      [qcXMax, applyXLimits],
+      [qcYMin, applyYLimits],
+      [qcYMax, applyYLimits],
+    ];
+    for (const [inputEl, applyFn] of qcBindings) {
+      if (!inputEl) continue;
       inputEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();

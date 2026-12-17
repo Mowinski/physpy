@@ -1,3 +1,6 @@
+import { parseDocument } from "./notebook/parser";
+import type { CellKind } from "./types";
+
 export interface AiChatContextFile {
   path: string;
   content: string;
@@ -43,8 +46,152 @@ const IGNORED_DIRS = new Set([
 const TEXT_FILE_EXT_RE =
   /\.(ppy|py|ipynb|tex|bib|sty|cls|csv|tsv|md|txt|json|toml|ya?ml|js|ts|css|html|xml|sh|sql|ini|cfg|log)$/i;
 
+export interface PpyCellSummary {
+  /** 0-based cell index within the parsed notebook. */
+  index: number;
+  /** 1-based cell number shown to the user. */
+  number: number;
+  kind: CellKind;
+  title: string;
+  source: string;
+  preview: string;
+}
+
+export interface PpyContextResult {
+  content: string;
+  isPartial: boolean;
+  selectedNumbers: number[];
+  totalCount: number;
+}
+
 export function isAttachableTextPath(path: string): boolean {
   return TEXT_FILE_EXT_RE.test(path.trim());
+}
+
+export function isPpyPath(path: string | null | undefined): boolean {
+  return /\.ppy$/i.test((path ?? "").trim());
+}
+
+export function parsePpyCellsForContext(source: string): PpyCellSummary[] {
+  const parsed = parseDocument(source);
+  return parsed.map((cell, index) => {
+    const firstNonEmpty =
+      cell.source
+        .split("\n")
+        .map((line) => line.replace(/\s+/g, " ").trim())
+        .find((line) => line.length > 0) ?? "";
+    const preview =
+      firstNonEmpty.length > 48
+        ? firstNonEmpty.slice(0, 47).trimEnd() + "…"
+        : firstNonEmpty || "(empty)";
+    return {
+      index,
+      number: index + 1,
+      kind: cell.kind,
+      title: cell.title.trim(),
+      source: cell.source,
+      preview,
+    };
+  });
+}
+
+/** Formats sorted 1-based cell numbers compactly, e.g. `[1, 2, 3, 5]` -> `"1-3, 5"`. */
+export function formatCellNumberRanges(numbers: readonly number[]): string {
+  const sorted = [...new Set(numbers.filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  if (sorted.length === 0) return "";
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return ranges.join(", ");
+}
+
+export function formatAttachedFileLabel(
+  displayPath: string,
+  selectedIndices?: readonly number[] | null,
+  totalCount?: number,
+): string {
+  if (!selectedIndices) return displayPath;
+  const valid = [...new Set(selectedIndices.filter((i) => Number.isInteger(i) && i >= 0 && (totalCount === undefined || i < totalCount)))].sort(
+    (a, b) => a - b,
+  );
+  if (totalCount !== undefined && valid.length === totalCount) {
+    return displayPath;
+  }
+  if (valid.length === 0) {
+    return `${displayPath} (0 cells)`;
+  }
+  const nums = valid.map((i) => i + 1);
+  const label = nums.length === 1 ? `cell ${nums[0]}` : `cells ${formatCellNumberRanges(nums)}`;
+  return `${displayPath} (${label})`;
+}
+
+/**
+ * Builds the text content of an attached `.ppy` file for AI Chat context.
+ * When `selectedCellIndices` is undefined/null (default) or selects all cells,
+ * returns the entire raw `.ppy` source verbatim.
+ * When a strict subset is selected, returns a clearly labeled partial excerpt.
+ */
+export function buildPpyContextContent(
+  source: string,
+  selectedCellIndices?: readonly number[] | null,
+): PpyContextResult {
+  const cells = parsePpyCellsForContext(source);
+  const totalCount = cells.length;
+  if (selectedCellIndices == null) {
+    return {
+      content: source,
+      isPartial: false,
+      selectedNumbers: cells.map((c) => c.number),
+      totalCount,
+    };
+  }
+  const validIndices = [
+    ...new Set(selectedCellIndices.filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < totalCount)),
+  ].sort((a, b) => a - b);
+
+  if (validIndices.length === totalCount) {
+    return {
+      content: source,
+      isPartial: false,
+      selectedNumbers: cells.map((c) => c.number),
+      totalCount,
+    };
+  }
+  if (validIndices.length === 0) {
+    return {
+      content: "",
+      isPartial: true,
+      selectedNumbers: [],
+      totalCount,
+    };
+  }
+
+  const chosen = validIndices.map((idx) => cells[idx]);
+  const selectedNumbers = chosen.map((c) => c.number);
+  const rangeLabel = formatCellNumberRanges(selectedNumbers);
+  const headerNote = `# Partial notebook excerpt (${selectedNumbers.length === 1 ? `cell ${rangeLabel}` : `cells ${rangeLabel}`} of ${totalCount}; do NOT emit a physpy-edit block replacing the whole file)`;
+  const blocks = chosen.map((c) => {
+    const kindTag = c.kind === "code" ? "" : ` [${c.kind}]`;
+    const titlePart = c.title ? ` ${c.title}` : "";
+    return `# %% [Cell ${c.number}]${kindTag}${titlePart}\n${c.source.replace(/\n+$/, "")}`;
+  });
+  return {
+    content: `${headerNote}\n\n${blocks.join("\n\n")}\n`,
+    isPartial: true,
+    selectedNumbers,
+    totalCount,
+  };
 }
 
 /**

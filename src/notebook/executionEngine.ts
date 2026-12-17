@@ -417,6 +417,11 @@ export function createExecutionEngineController(
       cell.outputWrap.classList.remove("is-stale");
       cell.staleBadgeEl.hidden = true;
       cell.lastStderr = String(e);
+      cell.lastLatex = null;
+      cell.copyLatexWrap.hidden = true;
+      cell.latexWrap.hidden = true;
+      delete cell.latexWrap.dataset.latex;
+      cell.latexWrap.innerHTML = "";
       cell.outputWrap.hidden = false;
       cell.outputPre.hidden = false;
       cell.outputPre.textContent = String(e);
@@ -442,6 +447,7 @@ export function createExecutionEngineController(
       c.outputWrap.classList.remove("has-table-toggle", "is-stale");
       c.staleBadgeEl.hidden = true;
       c.tableModeGroup.hidden = true;
+      c.copyLatexWrap.hidden = true;
       c.btnCopyOutput.hidden = true;
       c.tablesWrap.hidden = true;
       c.tablesWrap.innerHTML = "";

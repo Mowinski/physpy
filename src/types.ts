@@ -44,6 +44,8 @@ export interface CellState {
   aiOpen: boolean;
   outputWrap: HTMLDivElement;
   staleBadgeEl: HTMLSpanElement;
+  copyLatexWrap: HTMLSpanElement;
+  btnCopyLatex: HTMLButtonElement;
   btnCopyOutput: HTMLButtonElement;
   tableModeGroup: HTMLDivElement;
   btnTableView: HTMLButtonElement;
