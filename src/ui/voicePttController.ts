@@ -1,3 +1,4 @@
+import { sanitizePhyspySubscripts } from "../aiCodeSanitizer";
 import * as backend from "../backend";
 import { callCloudAiAssist, getCurrentCloudUser, type VoiceTargetCell } from "../firebaseCloud";
 import type { CellState, ParsedCell, TabDoc } from "../types";
@@ -395,7 +396,7 @@ export function createVoicePttController(deps: VoicePttDeps): VoicePttController
         changes: {
           from: 0,
           to: targetCell.view.state.doc.length,
-          insert: res.code,
+          insert: sanitizePhyspySubscripts(res.code),
         },
       });
       deps.markDirty();

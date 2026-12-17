@@ -68,6 +68,75 @@ _PHYSPY_BUILTINS: dict[str, dict[str, Any]] = {
         ],
         "doc": "Create a 2D PhysPy/NumPy matrix rendered with KaTeX in cell output.",
     },
+    "diff": {
+        "kind": "function",
+        "detail": "(expr, *symbols)",
+        "signature": "(expr, *symbols)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+            {"name": "*symbols", "label": "*symbols"},
+        ],
+        "doc": "Symbolic derivative via SymPy. Pipe-friendly: sym\"\\frac{1}{2} m v^2\" |> diff(v).",
+    },
+    "integrate": {
+        "kind": "function",
+        "detail": "(expr, *args)",
+        "signature": "(expr, *args)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+            {"name": "*args", "label": "*args"},
+        ],
+        "doc": "Symbolic indefinite or definite integral via SymPy. Pipe-friendly: expr |> integrate((x, 0, 1)).",
+    },
+    "solve": {
+        "kind": "function",
+        "detail": "(expr, *symbols)",
+        "signature": "(expr, *symbols)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+            {"name": "*symbols", "label": "*symbols"},
+        ],
+        "doc": "Solve a symbolic equation or system via SymPy. Pipe-friendly: sym\"x^2 - 4 = 0\" |> solve(x).",
+    },
+    "simplify": {
+        "kind": "function",
+        "detail": "(expr)",
+        "signature": "(expr)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+        ],
+        "doc": "Algebraically simplify a SymPy expression. Pipe-friendly: expr |> simplify.",
+    },
+    "series": {
+        "kind": "function",
+        "detail": "(expr, x=None, x0=0, n=6)",
+        "signature": "(expr, x=None, x0=0, n=6)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+            {"name": "x", "label": "x=None"},
+            {"name": "x0", "label": "x0=0"},
+            {"name": "n", "label": "n=6"},
+        ],
+        "doc": "Taylor/Laurent series expansion via SymPy. Pipe-friendly: sym\"\\sin(x)\" |> series(x, 0, 5).",
+    },
+    "expand": {
+        "kind": "function",
+        "detail": "(expr)",
+        "signature": "(expr)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+        ],
+        "doc": "Expand products and powers in a SymPy expression. Pipe-friendly: sym\"(x + 1)^3\" |> expand.",
+    },
+    "factor": {
+        "kind": "function",
+        "detail": "(expr)",
+        "signature": "(expr)",
+        "params": [
+            {"name": "expr", "label": "expr"},
+        ],
+        "doc": "Factor a symbolic polynomial or expression via SymPy. Pipe-friendly: sym\"x^2 - 1\" |> factor.",
+    },
 }
 
 

@@ -23,6 +23,14 @@ from .errors import TranspileError
 from .matrix import MATRIX_FN, make_matrix, to_matrix_latex
 from .pipeline import compile_source, to_ast
 from .plotting import PLOT_FN, copy_figure, render_plot_bundle, resolve_figure
+from .symbolic import (
+    SYM_ARG_FN,
+    SYM_FN,
+    SYMBOLIC_HELPERS,
+    parse_symbolic_latex,
+    resolve_sym_arg,
+    to_symbolic_latex,
+)
 from .symbols import IDENTIFIERS
 from .tables import TABLE_FN, extract_table_data, is_tabular_object
 from .units import UNIT_FN, make_quantity, reset_ureg, set_constant_overrides
@@ -364,6 +372,10 @@ class NotebookSession:
             if is_tabular_object(val):
                 cell_tables.append(extract_table_data(val))
                 return
+            sym_latex = to_symbolic_latex(val)
+            if sym_latex:
+                cell_latex = sym_latex
+                return
             mat_latex = to_matrix_latex(val)
             if mat_latex:
                 cell_latex = mat_latex
@@ -388,11 +400,12 @@ class NotebookSession:
                 return
             builtins.print(*args, sep=sep, end=end, file=file, flush=flush)
 
-        # Cell starts ONLY with builtins and previously exported variables!
+        # Cell starts ONLY with builtins, PhysPy symbolic helpers, and previously exported variables!
         cell_ns: dict[str, Any] = {
             "__name__": "__main__",
             "__file__": filename,
             "__builtins__": __builtins__,
+            **SYMBOLIC_HELPERS,
             **self.exports,
             "__exports__": cell_exports,
             "__consts__": cell_consts,
@@ -400,6 +413,8 @@ class NotebookSession:
             TABLE_FN: _capture_table,
             UNIT_FN: make_quantity,
             MATRIX_FN: make_matrix,
+            SYM_FN: parse_symbolic_latex,
+            SYM_ARG_FN: resolve_sym_arg,
             "print": _cell_print,
             "display": _display_val,
             "disp": _display_val,
@@ -424,15 +439,19 @@ class NotebookSession:
                             if is_tabular_object(last_val):
                                 cell_tables.append(extract_table_data(last_val))
                             else:
-                                mat_latex = to_matrix_latex(last_val)
-                                if mat_latex:
-                                    cell_latex = mat_latex
-                                elif hasattr(last_val, "_repr_latex_"):
-                                    raw = last_val._repr_latex_()
-                                    if raw:
-                                        cell_latex = str(raw).strip("$")
-                                elif not out_buf.getvalue().strip():
-                                    out_buf.write(f"{last_val}\n")
+                                sym_latex = to_symbolic_latex(last_val)
+                                if sym_latex:
+                                    cell_latex = sym_latex
+                                else:
+                                    mat_latex = to_matrix_latex(last_val)
+                                    if mat_latex:
+                                        cell_latex = mat_latex
+                                    elif hasattr(last_val, "_repr_latex_"):
+                                        raw = last_val._repr_latex_()
+                                        if raw:
+                                            cell_latex = str(raw).strip("$")
+                                    elif not out_buf.getvalue().strip():
+                                        out_buf.write(f"{last_val}\n")
                 except SystemExit as exc:
                     exit_code = exc.code if isinstance(exc.code, int) else 0
                 except BaseException:
@@ -606,6 +625,8 @@ class NotebookSession:
             TABLE_FN,
             UNIT_FN,
             MATRIX_FN,
+            SYM_FN,
+            SYM_ARG_FN,
             "fig",
             "axes",
         }
@@ -613,6 +634,7 @@ class NotebookSession:
             "__name__": "__main__",
             "__file__": filename,
             "__builtins__": __builtins__,
+            **SYMBOLIC_HELPERS,
             **extra_mods,
             **self.exports,
             **entry.ns,
@@ -622,6 +644,8 @@ class NotebookSession:
             TABLE_FN: lambda *_a, **_kw: None,
             UNIT_FN: make_quantity,
             MATRIX_FN: make_matrix,
+            SYM_FN: parse_symbolic_latex,
+            SYM_ARG_FN: resolve_sym_arg,
             "fig": entry.work_fig,
             "axes": axes_list,
         }
@@ -659,6 +683,8 @@ class NotebookSession:
                 if k in self.exports and self.exports[k] is v:
                     continue
                 if k in extra_mods and extra_mods[k] is v:
+                    continue
+                if k in SYMBOLIC_HELPERS and SYMBOLIC_HELPERS[k] is v:
                     continue
                 if k == "ax" and v is default_ax:
                     continue

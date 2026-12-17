@@ -22,6 +22,14 @@ from .matrix import MATRIX_FN, make_matrix, to_matrix_latex
 from .notebook import CellResult, NotebookSession, _CellStdout, _short_repr
 from .pipeline import to_ast
 from .plotting import PLOT_FN, render_plot_png_base64
+from .symbolic import (
+    SYM_ARG_FN,
+    SYM_FN,
+    SYMBOLIC_HELPERS,
+    parse_symbolic_latex,
+    resolve_sym_arg,
+    to_symbolic_latex,
+)
 from .tables import TABLE_FN, extract_table_data, is_tabular_object
 from .units import UNIT_FN, make_quantity
 
@@ -42,6 +50,8 @@ INTERNAL_NAMES = {
     TABLE_FN,
     UNIT_FN,
     MATRIX_FN,
+    SYM_FN,
+    SYM_ARG_FN,
     "print",
     "display",
     "disp",
@@ -106,6 +116,8 @@ class CellDebugger(bdb.Bdb):
         locs = frame.f_locals
         for k, v in locs.items():
             if k in INTERNAL_NAMES or k.startswith("__"):
+                continue
+            if k in SYMBOLIC_HELPERS and v is SYMBOLIC_HELPERS[k]:
                 continue
             res[k] = _short_repr(v)
         return res
@@ -241,6 +253,10 @@ def debug_cell(
         if is_tabular_object(val):
             cell_tables.append(extract_table_data(val))
             return
+        sym_latex = to_symbolic_latex(val)
+        if sym_latex:
+            cell_latex = sym_latex
+            return
         mat_latex = to_matrix_latex(val)
         if mat_latex:
             cell_latex = mat_latex
@@ -275,6 +291,7 @@ def debug_cell(
         "__name__": "__main__",
         "__file__": filename,
         "__builtins__": __builtins__,
+        **SYMBOLIC_HELPERS,
         **session.exports,
         "__exports__": cell_exports,
         "__consts__": cell_consts,
@@ -282,6 +299,8 @@ def debug_cell(
         TABLE_FN: _capture_table,
         UNIT_FN: make_quantity,
         MATRIX_FN: make_matrix,
+        SYM_FN: parse_symbolic_latex,
+        SYM_ARG_FN: resolve_sym_arg,
         "print": _cell_print,
         "display": _display_val,
         "disp": _display_val,
@@ -321,15 +340,19 @@ def debug_cell(
                         if is_tabular_object(last_val):
                             cell_tables.append(extract_table_data(last_val))
                         else:
-                            mat_latex = to_matrix_latex(last_val)
-                            if mat_latex:
-                                cell_latex = mat_latex
-                            elif hasattr(last_val, "_repr_latex_"):
-                                raw = last_val._repr_latex_()
-                                if raw:
-                                    cell_latex = str(raw).strip("$")
-                            elif not out_buf.getvalue().strip():
-                                out_buf.write(f"{last_val}\n")
+                            sym_latex = to_symbolic_latex(last_val)
+                            if sym_latex:
+                                cell_latex = sym_latex
+                            else:
+                                mat_latex = to_matrix_latex(last_val)
+                                if mat_latex:
+                                    cell_latex = mat_latex
+                                elif hasattr(last_val, "_repr_latex_"):
+                                    raw = last_val._repr_latex_()
+                                    if raw:
+                                        cell_latex = str(raw).strip("$")
+                                elif not out_buf.getvalue().strip():
+                                    out_buf.write(f"{last_val}\n")
             except bdb.BdbQuit:
                 # User intentionally stopped the debugger session
                 pass

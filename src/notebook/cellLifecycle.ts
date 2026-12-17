@@ -1,3 +1,4 @@
+import { sanitizePhyspySubscripts } from "../aiCodeSanitizer";
 import * as backend from "../backend";
 import {
   createEditor,
@@ -1042,6 +1043,8 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     mediaViewer.className = "cell-media-viewer";
     mediaWrap.append(mediaBar, mediaViewer);
 
+  let lastCopyLatexAnnouncement = "";
+
   const COPY_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"></path></svg>`;
   const CHECK_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"></polyline></svg>`;
 
@@ -1070,6 +1073,28 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
     tableModeGroup.append(btnTableView, btnTextView);
 
+    const copyLatexWrap = document.createElement("span");
+    copyLatexWrap.className = "cell-copy-latex-wrap";
+    copyLatexWrap.hidden = true;
+
+    const btnCopyLatex = document.createElement("button");
+    btnCopyLatex.type = "button";
+    btnCopyLatex.className = "cell-copy-latex-btn";
+    btnCopyLatex.title = "Copy raw LaTeX to clipboard";
+    const copyLatexIcon = document.createElement("span");
+    copyLatexIcon.className = "cell-copy-latex-icon";
+    copyLatexIcon.setAttribute("aria-hidden", "true");
+    copyLatexIcon.innerHTML = COPY_ICON_SVG;
+    const copyLatexLabel = document.createElement("span");
+    copyLatexLabel.className = "cell-copy-latex-label";
+    copyLatexLabel.textContent = "Copy LaTeX";
+    btnCopyLatex.append(copyLatexIcon, copyLatexLabel);
+
+    const copyLatexStatus = document.createElement("span");
+    copyLatexStatus.className = "sr-only";
+    copyLatexStatus.setAttribute("role", "status");
+    copyLatexWrap.append(btnCopyLatex, copyLatexStatus);
+
     const btnCopyOutput = document.createElement("button");
     btnCopyOutput.type = "button";
     btnCopyOutput.className = "cell-copy-output-btn";
@@ -1084,7 +1109,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
     staleBadgeEl.title = "Output restored from .ppyout — run cell to execute in current Python session";
     staleBadgeEl.hidden = true;
 
-    outputActions.append(staleBadgeEl, tableModeGroup, btnCopyOutput);
+    outputActions.append(staleBadgeEl, tableModeGroup, copyLatexWrap, btnCopyOutput);
 
     const exportedBar = document.createElement("div");
     exportedBar.className = "cell-exported";
@@ -1213,6 +1238,8 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       aiOpen: false,
       outputWrap,
       staleBadgeEl,
+      copyLatexWrap,
+      btnCopyLatex,
       btnCopyOutput,
       tableModeGroup,
       btnTableView,
@@ -1243,6 +1270,56 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       state.tableViewMode = "text";
       applyCellOutputView(state);
       deps.scheduleWriteOutputsSidecar();
+    });
+
+    let copyLatexTimer: number | undefined;
+    const reportCopyLatex = (ok: boolean) => {
+      clearTimeout(copyLatexTimer);
+      btnCopyLatex.removeAttribute("data-copied");
+      btnCopyLatex.removeAttribute("data-failed");
+      btnCopyLatex.classList.remove("copied", "failed");
+      let statusMessage = ok ? "Copied LaTeX" : "Copy failed";
+      if (statusMessage === lastCopyLatexAnnouncement) {
+        statusMessage += "\u00A0";
+      }
+      lastCopyLatexAnnouncement = statusMessage;
+      copyLatexStatus.textContent = "";
+      void btnCopyLatex.offsetWidth;
+      if (ok) {
+        btnCopyLatex.setAttribute("data-copied", "");
+        btnCopyLatex.classList.add("copied");
+        copyLatexIcon.innerHTML = CHECK_ICON_SVG;
+        copyLatexLabel.textContent = "Copied!";
+      } else {
+        btnCopyLatex.setAttribute("data-failed", "");
+        btnCopyLatex.classList.add("failed");
+        copyLatexIcon.innerHTML = COPY_ICON_SVG;
+        copyLatexLabel.textContent = "Copy failed";
+      }
+      requestAnimationFrame(() => {
+        copyLatexStatus.textContent = statusMessage;
+      });
+      copyLatexTimer = window.setTimeout(() => {
+        btnCopyLatex.removeAttribute("data-copied");
+        btnCopyLatex.removeAttribute("data-failed");
+        btnCopyLatex.classList.remove("copied", "failed");
+        copyLatexIcon.innerHTML = COPY_ICON_SVG;
+        copyLatexLabel.textContent = "Copy LaTeX";
+        copyLatexStatus.textContent = "";
+      }, 1800);
+    };
+
+    btnCopyLatex.addEventListener("click", async () => {
+      const latex = state.lastLatex ?? state.latexWrap.dataset.latex ?? "";
+      if (!latex) return;
+      try {
+        await navigator.clipboard.writeText(latex);
+        reportCopyLatex(true);
+        deps.setStatus("Copied LaTeX to clipboard");
+      } catch (err) {
+        reportCopyLatex(false);
+        deps.setStatus(`Failed to copy LaTeX: ${String(err)}`);
+      }
     });
 
     let copyFeedbackTimer: number | undefined;
@@ -1372,7 +1449,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
                 exports: exportsCtx,
                 workspaceDir: deps.getRootDir(),
               });
-        proposedAiCode = res.code;
+        proposedAiCode = sanitizePhyspySubscripts(res.code);
         aiPromptInput.value = "";
         aiPromptInput.style.height = "auto";
         updateAiTokenEstimate();
@@ -1617,8 +1694,9 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       const baseDir = deps.getCurrentPath()
         ? deps.getCurrentPath()!.replace(/[\\/][^\\/]+$/, "")
         : (deps.getRootDir() ?? "");
-      deps.setStatus("Creating virtualenv .venv…");
-      depsLogPre.textContent = "Creating virtual environment .venv…";
+      deps.setStatus("Creating virtualenv .venv with base packages…");
+      depsLogPre.textContent =
+        "Creating virtual environment .venv and installing base packages (numpy, matplotlib, pint, sympy, lark, black)…";
       depsLogPre.className = "cell-deps-log";
       depsLogPre.hidden = false;
       try {
@@ -1857,7 +1935,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
           label: "Insert Packages Cell Below",
           run: () => {
             const created = createCellCard(
-              { kind: "deps", title: "Dependencies", source: "numpy\nscipy\nmatplotlib" },
+              { kind: "deps", title: "Dependencies", source: "numpy\nscipy\nmatplotlib\nsympy\nlark" },
               idx + 1,
             );
             markDirty();
@@ -1964,8 +2042,12 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
             state.lastExported = {};
             state.lastPlots = [];
             state.lastLatex = null;
+            state.copyLatexWrap.hidden = true;
+            state.btnCopyOutput.hidden = true;
             state.tablesWrap.innerHTML = "";
             state.plotsWrap.innerHTML = "";
+            state.latexWrap.hidden = true;
+            delete state.latexWrap.dataset.latex;
             state.latexWrap.innerHTML = "";
             state.exportedBar.hidden = true;
             state.exportedBar.classList.remove("is-expanded");
@@ -2058,6 +2140,11 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
       cell.lastExported = {};
       cell.lastPlots = [];
       cell.lastLatex = null;
+      cell.copyLatexWrap.hidden = true;
+      cell.btnCopyOutput.hidden = true;
+      cell.latexWrap.hidden = true;
+      delete cell.latexWrap.dataset.latex;
+      cell.latexWrap.innerHTML = "";
       setCellCollapseMode(cell, "expanded");
       applyCellKindUI(cell);
       deps.scheduleWriteOutputsSidecar();

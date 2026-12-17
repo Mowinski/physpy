@@ -52,7 +52,7 @@ import { createMatrixDialogController } from "./ui/matrixDialog";
 import { createImagePreviewController } from "./ui/imagePreview";
 import { createCloudModalController } from "./ui/cloudModal";
 import { createPlotGalleryController } from "./ui/plotGallery";
-import { createAiChatPanelController } from "./ui/aiChatPanel";
+import { createAiChatPanelController, type AiChatPanelController } from "./ui/aiChatPanel";
 import { createVariablesDrawerController } from "./ui/variablesDrawer";
 import { createGlobalFindBarController } from "./ui/globalFindBar";
 import { createVoicePttController } from "./ui/voicePttController";
@@ -113,6 +113,14 @@ const cells: CellState[] = [];
 let lastFocusedCell: CellState | null = null;
 const tabs: TabDoc[] = [];
 let activeTabId = 0;
+let aiChatPanelCtrlRef: AiChatPanelController | null = null;
+function updateActiveTabId(id: number): void {
+  const prevId = activeTabId;
+  activeTabId = id;
+  if (prevId !== 0 && prevId !== id) {
+    aiChatPanelCtrlRef?.clearAttachedFiles();
+  }
+}
 
 const notebookEl = $<HTMLDivElement>("notebook");
 const emptyWorkspaceEl = $<HTMLDivElement>("empty-workspace");
@@ -358,7 +366,7 @@ function buildCopyPathAction(targetPath: string | null | undefined): MenuAction 
 const tabsManagerCtrl = createTabsManagerController({
   getTabs: () => tabs,
   getActiveTabId: () => activeTabId,
-  setActiveTabId: (id) => { activeTabId = id; },
+  setActiveTabId: (id) => { updateActiveTabId(id); },
   allocTabId: () => nextTabId++,
   getCurrentPath: () => currentPath,
   setCurrentPath: (p) => { currentPath = p; },
@@ -671,7 +679,7 @@ const fileExplorerCtrl = createFileExplorerController({
   setHasCustomWorkspaceState: (val) => { hasCustomWorkspaceState = val; },
   getTabs: () => tabs,
   getActiveTabId: () => activeTabId,
-  setActiveTabId: (id) => { activeTabId = id; },
+  setActiveTabId: (id) => { updateActiveTabId(id); },
   getActiveTab: activeTab,
   setStatus,
   requireTauri,
@@ -1483,6 +1491,7 @@ const aiChatPanelCtrl = createAiChatPanelController({
   getVoiceSttModeSummary: () => getVoiceSttModeSummary(),
 });
 const toggleAiChatPane = aiChatPanelCtrl.toggle;
+aiChatPanelCtrlRef = aiChatPanelCtrl;
 
 // --- Image File Preview Tab (#image-view) ----------------------------------
 

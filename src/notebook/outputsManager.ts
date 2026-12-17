@@ -323,19 +323,19 @@ export function createOutputsManagerController(
       delete cell.latexWrap.dataset.latex;
       cell.latexWrap.innerHTML = "";
     }
+    cell.copyLatexWrap.hidden = !cell.lastLatex;
 
-    const hasCopyableText = Boolean(
+    const hasNonLatexCopyableText = Boolean(
       cell.lastFullStdout ||
         cell.lastStderr ||
-        cell.lastLatex ||
         Object.keys(cell.lastExported).length > 0 ||
         cell.lastTables.length > 0,
     );
-    const hasOut = Boolean(hasCopyableText || plots.length > 0);
+    const hasOut = Boolean(hasNonLatexCopyableText || cell.lastLatex || plots.length > 0);
     cell.outputWrap.hidden = !hasOut;
     cell.outputWrap.classList.toggle("is-stale", hasOut && cell.outputStale);
     cell.staleBadgeEl.hidden = !(hasOut && cell.outputStale);
-    cell.btnCopyOutput.hidden = !hasCopyableText;
+    cell.btnCopyOutput.hidden = !hasNonLatexCopyableText;
     return hasOut;
   }
 

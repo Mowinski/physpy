@@ -158,6 +158,10 @@ def _export_dict_update(names: list[str], loc_node: ast.AST) -> ast.Expr:
 class ExportTransformer(ast.NodeTransformer):
     """Turn ``__physpy_export__`` markers into ``__exports__`` updates."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.exported_names: set[str] = set()
+
     def _transform_body(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
         out: list[ast.stmt] = []
         i = 0
@@ -181,6 +185,7 @@ class ExportTransformer(ast.NodeTransformer):
                 ]
                 out.append(imp)
                 if names:
+                    self.exported_names.update(names)
                     out.append(_export_dict_update(names, imp))
                 i += 2
                 continue
@@ -197,6 +202,7 @@ class ExportTransformer(ast.NodeTransformer):
                 elts = slc.elts if isinstance(slc, ast.Tuple) else [slc]
                 names = [e.id for e in elts if isinstance(e, ast.Name)]
                 stmt.targets = stmt.targets[1:]
+                self.exported_names.update(names)
                 out.append(stmt)
                 out.append(_export_dict_update(names, stmt))
                 i += 1
@@ -210,6 +216,7 @@ class ExportTransformer(ast.NodeTransformer):
                 and stmt.value.func.id == EXPORT_MARKER
             ):
                 names = [arg.id for arg in stmt.value.args if isinstance(arg, ast.Name)]
+                self.exported_names.update(names)
                 out.append(_export_dict_update(names, stmt))
                 i += 1
                 continue
@@ -220,6 +227,7 @@ class ExportTransformer(ast.NodeTransformer):
             ):
                 real_name = stmt.name[len(EXPORT_MARKER) :]
                 stmt.name = real_name
+                self.exported_names.add(real_name)
                 out.append(stmt)
                 out.append(_export_dict_update([real_name], stmt))
                 i += 1

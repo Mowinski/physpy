@@ -12,7 +12,12 @@ vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
 import { CsvEditorController } from "../src/csvEditor";
 import { LatexEditorController } from "../src/latexEditor";
 import { createFileExplorerController } from "../src/ui/fileExplorer";
-import { computeBoxZoomAxesTarget, computeBoxZoomTransform } from "../src/ui/plotGallery";
+import {
+  computeBoxZoomAxesTarget,
+  computeBoxZoomTransform,
+  computePanAxesTarget,
+  computeWheelZoomAxesTarget,
+} from "../src/ui/plotGallery";
 import { createTabsManagerController } from "../src/ui/tabsManager";
 import type { TabDoc } from "../src/types";
 import { generateStaticNotebookHtml } from "../src/htmlExport";
@@ -859,7 +864,7 @@ describe("DOM & Editor Controllers (jsdom)", () => {
       expect(multiRes.ylim[0]).toBeGreaterThan(multiRes.ylim[1]);
       expect(multiRes.snippet).toMatch(/^axes\[1\]\.set_xlim\(10, 1000\); axes\[1\]\.set_ylim\(/);
 
-      // Completely outside axes returns null (triggers visual fallback)
+      // Completely outside axes returns null
       expect(
         computeBoxZoomAxesTarget({
           normLeft: 0.0,
@@ -869,6 +874,67 @@ describe("DOM & Editor Controllers (jsdom)", () => {
           axes: [linearAx],
         }),
       ).toBeNull();
+    });
+
+    it("computes cursor-anchored wheel zoom and pan axis limits for linear and log axes", () => {
+      const linearAx = {
+        left: 0.1,
+        right: 0.9,
+        top: 0.1,
+        bottom: 0.9,
+        xlim: [0, 10] as [number, number],
+        ylim: [-20, 20] as [number, number],
+        xscale: "linear",
+        yscale: "linear",
+        xlabel: "t",
+        ylabel: "y",
+      };
+
+      // Zoom in 2x (factor = 0.5) centered at (0.5, 0.5) -> x in [2.5, 7.5], y in [-10, 10]
+      const wheelLin = computeWheelZoomAxesTarget({
+        normX: 0.5,
+        normY: 0.5,
+        factor: 0.5,
+        axes: [linearAx],
+      })!;
+      expect(wheelLin.xlim[0]).toBeCloseTo(2.5, 6);
+      expect(wheelLin.xlim[1]).toBeCloseTo(7.5, 6);
+      expect(wheelLin.ylim[0]).toBeCloseTo(-10, 6);
+      expect(wheelLin.ylim[1]).toBeCloseTo(10, 6);
+      expect(wheelLin.snippet).toBe("ax.set_xlim(2.5, 7.5); ax.set_ylim(-10, 10)");
+
+      // Log scale zoom in 2x centered -> [1, 10000] becomes [10, 1000]
+      const logAx = {
+        ...linearAx,
+        xlim: [1, 10000] as [number, number],
+        ylim: [1, 100] as [number, number],
+        xscale: "log",
+        yscale: "log",
+      };
+      const wheelLog = computeWheelZoomAxesTarget({
+        normX: 0.5,
+        normY: 0.5,
+        factor: 0.5,
+        axes: [logAx],
+      })!;
+      expect(wheelLog.xlim[0]).toBeCloseTo(10, 5);
+      expect(wheelLog.xlim[1]).toBeCloseTo(1000, 5);
+      expect(wheelLog.ylim[0]).toBeCloseTo(Math.sqrt(10), 5);
+      expect(wheelLog.ylim[1]).toBeCloseTo(10 * Math.sqrt(10), 5);
+
+      // Pan right by 25% of axes width (0.2 norm / 0.8 width) -> data shifts left by 2.5
+      const panLin = computePanAxesTarget({
+        startNormX: 0.3,
+        startNormY: 0.5,
+        curNormX: 0.5,
+        curNormY: 0.3,
+        axes: [linearAx],
+      })!;
+      expect(panLin.xlim[0]).toBeCloseTo(-2.5, 6);
+      expect(panLin.xlim[1]).toBeCloseTo(7.5, 6);
+      // Dragged up (curNormY < startNormY) -> data shifts down by 25% of 40 = 10
+      expect(panLin.ylim[0]).toBeCloseTo(-30, 6);
+      expect(panLin.ylim[1]).toBeCloseTo(10, 6);
     });
   });
 });

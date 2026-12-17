@@ -4163,8 +4163,25 @@ dialog.matrix-modal::backdrop {
 }
 
 .pinned-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
   font-size: 11px;
-  padding: 2px 8px;
+  font-weight: 500;
+  padding: 0 8px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.pinned-clear-btn:hover {
+  background: #2c313a;
+  border-color: var(--accent);
+  color: #e6f2ff;
 }
 
 .pinned-plots-grid {
@@ -4205,9 +4222,24 @@ dialog.matrix-modal::backdrop {
 }
 
 .pinned-unpin-btn {
-  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  height: 20px;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pinned-unpin-btn:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: rgba(224, 108, 117, 0.12);
 }
 
 /* Interactive Plot Lightbox */
@@ -4260,13 +4292,66 @@ dialog.matrix-modal::backdrop {
 .plot-lightbox-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
+.plot-lightbox-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.plot-lightbox-actions button:hover:not(:disabled) {
+  background: #2c313a;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.plot-lightbox-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.plot-lightbox-actions button.is-active,
 .plot-lb-mode-btn.is-active {
-  background: rgba(97, 175, 239, 0.2);
-  border-color: #61afef;
+  background: #2c4866;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.plot-lightbox-actions button.is-active:hover:not(:disabled),
+.plot-lb-mode-btn.is-active:hover:not(:disabled) {
+  background: #335478;
+  border-color: var(--accent);
   color: #ffffff;
+}
+
+#btn-lb-zoom-back,
+#btn-lb-close,
+#btn-compare-close {
+  min-width: 26px;
+  padding: 0 7px;
+}
+
+#btn-lb-close:hover:not(:disabled),
+#btn-compare-close:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: rgba(224, 108, 117, 0.12);
 }
 
 .plot-lightbox-body {
@@ -4300,7 +4385,6 @@ dialog.matrix-modal::backdrop {
 .plot-lightbox-canvas {
   position: relative;
   transform-origin: center center;
-  will-change: transform;
 }
 
 .plot-lightbox-canvas img {
@@ -4364,8 +4448,32 @@ dialog.matrix-modal::backdrop {
 }
 
 .plot-repl-small-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
   font-size: 11px;
-  padding: 3px 8px;
+  font-weight: 500;
+  padding: 0 8px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.plot-repl-small-btn:hover:not(:disabled) {
+  background: #2c313a;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.plot-repl-small-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .plot-repl-locked-banner[hidden],
@@ -4419,6 +4527,7 @@ dialog.matrix-modal::backdrop {
   font-weight: 600;
   color: #9da5b4;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .plot-qc-labeled-field {
@@ -4668,8 +4777,37 @@ dialog.matrix-modal::backdrop {
 }
 
 .plot-repl-run-btn {
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 12px;
   font-size: 12px;
+  font-weight: 500;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.plot-repl-run-btn.primary {
+  background: #2c4866;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.plot-repl-run-btn.primary:hover:not(:disabled) {
+  background: #335478;
+  color: #ffffff;
+}
+
+.plot-repl-run-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .plot-lb-crosshair-x {
@@ -4846,9 +4984,10 @@ dialog.matrix-modal::backdrop {
 }
 
 .ai-chat-pane {
+  position: relative;
   width: 390px;
-  min-width: 320px;
-  max-width: 520px;
+  min-width: 280px;
+  max-width: 75vw;
   flex-shrink: 0;
   background: #1b1e24;
   border-left: 1px solid #2c313a;
@@ -4856,6 +4995,39 @@ dialog.matrix-modal::backdrop {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+.ai-chat-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 15;
+  touch-action: none;
+}
+
+.ai-chat-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.ai-chat-resizer:hover::after,
+.ai-chat-resizer.is-resizing::after {
+  background: var(--accent);
+}
+
+body.is-resizing-ai-chat,
+body.is-resizing-ai-chat * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .ai-chat-header {
@@ -5245,6 +5417,50 @@ dialog::backdrop {
   color: #dcdfe4;
 }
 
+.ai-chat-msg-thinking {
+  border-color: rgba(97, 175, 239, 0.35);
+  background: rgba(97, 175, 239, 0.06);
+}
+
+.ai-chat-thinking-body {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 0;
+}
+
+.ai-chat-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(97, 175, 239, 0.25);
+  border-top-color: #61afef;
+  flex-shrink: 0;
+  animation: ai-chat-spin 0.75s linear infinite;
+}
+
+.ai-chat-thinking-label {
+  font-size: 12px;
+  color: #b8c4d9;
+  animation: ai-chat-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ai-chat-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ai-chat-pulse {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .ai-chat-msg-meta {
   display: flex;
   align-items: center;
@@ -5383,6 +5599,35 @@ dialog::backdrop {
   max-width: 180px;
 }
 
+.ai-chat-file-chip-cells-btn {
+  background: #2b3446;
+  border: 1px solid #41506b;
+  color: #9dc2ff;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ai-chat-file-chip-cells-btn:hover {
+  background: #354159;
+  color: #dbe8ff;
+}
+
+.ai-chat-file-chip-cells-btn.filtered {
+  background: #2f3b2e;
+  border-color: #4f7349;
+  color: #98c379;
+}
+
+.ai-chat-file-chip-cells-btn.empty {
+  background: #3a272a;
+  border-color: #6b3b42;
+  color: #e06c75;
+}
+
 .ai-chat-file-chip-remove {
   background: transparent;
   border: none;
@@ -5405,7 +5650,7 @@ dialog::backdrop {
   background: #14161a;
   border: 1px solid #333842;
   border-radius: 6px;
-  max-height: 190px;
+  max-height: 270px;
 }
 
 .ai-chat-file-picker[hidden] {
@@ -5434,10 +5679,29 @@ dialog::backdrop {
   flex-direction: column;
   gap: 2px;
   overflow-y: auto;
-  max-height: 135px;
+  max-height: 215px;
+}
+
+.ai-chat-file-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-chat-file-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 4px;
+}
+
+.ai-chat-file-picker-row:hover {
+  background: #232730;
 }
 
 .ai-chat-file-picker-item {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5449,8 +5713,123 @@ dialog::backdrop {
   user-select: none;
 }
 
-.ai-chat-file-picker-item:hover {
-  background: #232730;
+.ai-chat-file-picker-cells-btn {
+  flex-shrink: 0;
+  margin-right: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid #3b475c;
+  background: #212836;
+  color: #9dc2ff;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.ai-chat-file-picker-cells-btn:hover {
+  background: #2c3649;
+  color: #e5efff;
+}
+
+.ai-chat-file-picker-cells-btn.filtered {
+  background: #263326;
+  border-color: #4b6e46;
+  color: #98c379;
+}
+
+.ai-chat-file-picker-cells-btn.empty {
+  background: #3a272a;
+  border-color: #6b3b42;
+  color: #e06c75;
+}
+
+.ai-chat-cell-picker {
+  margin: 2px 4px 4px 18px;
+  padding: 5px 6px;
+  border-left: 2px solid #3b475c;
+  background: #1a1e25;
+  border-radius: 0 4px 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-chat-cell-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #9da5b4;
+}
+
+.ai-chat-cell-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ai-chat-cell-picker-action {
+  background: #252b36;
+  border: 1px solid #394252;
+  color: #abb2bf;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.ai-chat-cell-picker-action:hover {
+  background: #313847;
+  color: #e5e9f0;
+}
+
+.ai-chat-cell-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.ai-chat-cell-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: #c8ccd4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ai-chat-cell-picker-item:hover {
+  background: #252a34;
+}
+
+.ai-chat-cell-picker-num {
+  font-family: var(--editor-font-family);
+  font-size: 10px;
+  color: #7f848e;
+  flex-shrink: 0;
+  min-width: 22px;
+}
+
+.ai-chat-cell-picker-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat-cell-picker-kind {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #2b303b;
+  color: #9da5b4;
+  flex-shrink: 0;
 }
 
 .ai-chat-file-picker-path {
@@ -5558,14 +5937,6 @@ dialog::backdrop {
   background: #121418;
 }
 
-.ai-chat-ctx-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  user-select: none;
-}
-
 .ai-chat-token-est {
   font-family: var(--editor-font-family);
   font-size: 10.5px;
@@ -5610,15 +5981,60 @@ dialog::backdrop {
 }
 
 .ai-chat-voice-btn {
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
   flex-shrink: 0;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.ai-chat-voice-btn:hover:not(:disabled) {
+  background: #2c313a;
+  border-color: var(--accent);
+}
+
+.ai-chat-voice-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .ai-chat-send-btn {
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
   font-size: 12px;
+  font-weight: 500;
   flex-shrink: 0;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.ai-chat-send-btn.primary {
+  background: #2c4866;
+  border-color: var(--accent);
+  color: #e6f2ff;
+}
+
+.ai-chat-send-btn.primary:hover:not(:disabled) {
+  background: #335478;
+  color: #ffffff;
+}
+
+.ai-chat-send-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* LaTeX (.tex) Editor & Auto-Build on Save View */

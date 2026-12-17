@@ -130,7 +130,7 @@ Write clean mathematical and physical expressions in plain ASCII (`\rho_0`, `x^2
 ### Local Development & Build
 
 ```bash
-# 1. Create the Python virtual environment with dependencies (numpy, matplotlib, pint, pytest)
+# 1. Create the Python virtual environment with dependencies (numpy, matplotlib, pint, sympy, lark, pytest)
 cd transpiler && uv sync && cd ..
 
 # 2. Install frontend dependencies

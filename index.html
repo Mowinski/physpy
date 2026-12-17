@@ -574,6 +574,14 @@
           <div id="python"></div>
         </div>
         <aside id="ai-chat-pane" class="ai-chat-pane" hidden aria-label="AI Chat Assistant">
+          <div
+            id="ai-chat-resizer"
+            class="ai-chat-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize AI Chat panel"
+            title="Drag to resize AI Chat panel (double-click to reset)"
+          ></div>
           <div class="ai-chat-header">
             <span class="ai-chat-title">✨ AI Chat</span>
             <div class="ai-chat-header-actions">
@@ -645,11 +653,7 @@
             <div id="ai-chat-composer" class="ai-chat-composer">
             <div id="ai-chat-attachments" class="ai-chat-attachments" hidden></div>
             <div class="ai-chat-composer-opts">
-              <label class="ai-chat-ctx-toggle" title="Include current notebook cells and exported variables in the conversation context">
-                <input id="ai-chat-include-ctx" type="checkbox" checked />
-                <span>Notebook context</span>
-              </label>
-              <button id="btn-ai-chat-attach" type="button" class="ai-chat-attach-btn" title="Select files from open tabs or workspace to include in AI context (and allow AI edits)">
+              <button id="btn-ai-chat-attach" type="button" class="ai-chat-attach-btn" title="Select files (or specific .ppy cells) from open tabs or workspace to include in AI context">
                 📎 Files
               </button>
               <span id="ai-chat-token-est" class="ai-chat-token-est">~0 tok</span>
@@ -727,7 +731,8 @@
         <h2 id="python-setup-title">Setting up Built-in Python</h2>
         <p class="dialog-hint">
           Preparing an isolated Python 3.12 environment in <code>~/.physpy/runtime/.venv</code> with
-          <code>numpy</code>, <code>matplotlib</code>, <code>pint</code>, and <code>black</code>.
+          <code>numpy</code>, <code>matplotlib</code>, <code>pint</code>, <code>sympy</code>,
+          <code>lark</code>, and <code>black</code>.
         </p>
         <div class="python-setup-progress-wrap">
           <div id="python-setup-progress-bar" class="python-setup-progress-bar"></div>
@@ -1036,8 +1041,8 @@
         <div class="plot-lightbox-actions">
           <button type="button" id="btn-lb-box-zoom" class="plot-lb-mode-btn is-active" aria-pressed="true" title="Box Zoom: drag a rectangle to zoom in (click to switch to Pan)">⬚ Box Zoom</button>
           <button type="button" id="btn-lb-zoom-back" title="Step back one zoom level" disabled>↩</button>
-          <button type="button" id="btn-lb-reset-zoom" title="Reset zoom and pan (or double-click plot)">Reset Zoom</button>
-          <button type="button" id="btn-lb-toggle-repl" title="Toggle Figure REPL sidebar">⌨ REPL</button>
+          <button type="button" id="btn-lb-reset-zoom" title="Reset zoom and pan (or double-click plot)">↺ Reset Zoom</button>
+          <button type="button" id="btn-lb-toggle-repl" class="plot-lb-mode-btn is-active" aria-pressed="true" title="Toggle Figure REPL sidebar">⌨ REPL</button>
           <button type="button" id="btn-lb-copy-coords">📋 Copy (x, y)</button>
           <button type="button" id="btn-lb-pin">📌 Pin</button>
           <button type="button" id="btn-lb-save-png">💾 PNG</button>
@@ -1084,6 +1089,26 @@
               <div class="plot-qc-labeled-field">
                 <span class="plot-qc-field-label">Y:</span>
                 <input id="plot-qc-ylabel" type="text" class="plot-qc-input" placeholder="Y label…" title="Y axis label (Enter to apply)" spellcheck="false" />
+              </div>
+            </div>
+            <div class="plot-qc-row plot-qc-two-col">
+              <div class="plot-qc-labeled-field">
+                <span class="plot-qc-field-label">X min:</span>
+                <input id="plot-qc-xmin" type="text" inputmode="decimal" class="plot-qc-input" placeholder="auto" title="X axis minimum (Enter to apply)" spellcheck="false" />
+              </div>
+              <div class="plot-qc-labeled-field">
+                <span class="plot-qc-field-label">X max:</span>
+                <input id="plot-qc-xmax" type="text" inputmode="decimal" class="plot-qc-input" placeholder="auto" title="X axis maximum (Enter to apply)" spellcheck="false" />
+              </div>
+            </div>
+            <div class="plot-qc-row plot-qc-two-col">
+              <div class="plot-qc-labeled-field">
+                <span class="plot-qc-field-label">Y min:</span>
+                <input id="plot-qc-ymin" type="text" inputmode="decimal" class="plot-qc-input" placeholder="auto" title="Y axis minimum (Enter to apply)" spellcheck="false" />
+              </div>
+              <div class="plot-qc-labeled-field">
+                <span class="plot-qc-field-label">Y max:</span>
+                <input id="plot-qc-ymax" type="text" inputmode="decimal" class="plot-qc-input" placeholder="auto" title="Y axis maximum (Enter to apply)" spellcheck="false" />
               </div>
             </div>
             <div id="plot-qc-series-wrap" class="plot-qc-series-wrap" hidden></div>
