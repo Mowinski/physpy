@@ -414,6 +414,7 @@ export const aiAssist = (params: {
   contextBefore: string;
   exports: Record<string, string>;
   workspaceDir: string | null;
+  extraSystemPrompt?: string;
 }) => invoke<AiAssistResult>("ai_assist", params);
 
 export interface AiChatContextFile {
@@ -428,6 +429,7 @@ export const aiChat = (params: {
   exports: Record<string, string>;
   contextFiles?: AiChatContextFile[];
   workspaceDir: string | null;
+  extraSystemPrompt?: string;
 }) => invoke<AiChatResult>("ai_chat", params);
 
 export const listAiModels = (apiKey: string | null, workspaceDir: string | null) =>

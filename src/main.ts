@@ -28,6 +28,8 @@ import { CsvEditorController } from "./csvEditor";
 import { LatexEditorController } from "./latexEditor";
 import { PdfViewerController } from "./pdfViewer";
 import { toRelativePath } from "./pathUtils";
+import { combineSystemPrompts, loadAgentsMdInstructions } from "./agentsMd";
+import { createAgentsMdWizardController } from "./ui/agentsMdWizard";
 import {
   type WorkspaceRoot,
   getPrimaryRootDir,
@@ -180,7 +182,7 @@ function getLatexEditor(): LatexEditorController {
       setStatus: (msg) => setStatus(msg),
       onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
       openContextMenu: (x, y, items) => openContextMenu(x, y, items),
-      getExtraSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+      getExtraSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
     });
   }
   return latexEditor;
@@ -196,6 +198,33 @@ function getPdfViewer(): PdfViewerController {
     });
   }
   return pdfViewer;
+}
+
+async function getActiveAiSystemPromptWithAgents(): Promise<string> {
+  const userPrompt = currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim();
+  if (!backend.inTauri) {
+    return userPrompt;
+  }
+  try {
+    const active = activeTab();
+    const agents = await loadAgentsMdInstructions({
+      workspaceRoots,
+      rootDir,
+      activeFilePath: active?.path ?? null,
+      excludedPaths: excludedWorkspacePaths,
+      readFile: (path) => backend.readFileByPath(path),
+      readOpenTabContent: (path) => {
+        const norm = path.replace(/\\/g, "/");
+        const tab = tabs.find((t) => t.path && t.path.replace(/\\/g, "/") === norm);
+        if (!tab) return null;
+        return tab.id === activeTabId ? getActiveTabSerializedContent() : tab.content;
+      },
+    });
+    return combineSystemPrompts(agents.text, userPrompt);
+  } catch (err) {
+    logger.warn("ai", `Failed to load AGENTS.md: ${String(err)}`);
+    return userPrompt;
+  }
 }
 
 function getActiveTabSerializedContent(): string {
@@ -714,6 +743,7 @@ const fileExplorerCtrl = createFileExplorerController({
   fileTreeEl,
   sidebarRootNameEl,
   attachDialogLightDismiss,
+  onProjectOrFolderOpened: (info) => agentsMdWizardCtrl.maybePromptForFolderOrProject(info),
 });
 const toggleSidebar = fileExplorerCtrl.toggleSidebar;
 const highlightActiveFileInTree = fileExplorerCtrl.highlightActiveFileInTree;
@@ -731,6 +761,26 @@ const openProjectDialog = fileExplorerCtrl.openProjectDialog;
 const refreshFileTree = fileExplorerCtrl.refreshFileTree;
 const changeRootFolder = fileExplorerCtrl.changeRootFolder;
 const openFileByPath = fileExplorerCtrl.openFileByPath;
+
+const agentsMdWizardCtrl = createAgentsMdWizardController({
+  dialog: document.getElementById("agents-md-wizard-dialog") as HTMLDialogElement,
+  form: document.getElementById("agents-md-wizard-form") as HTMLFormElement,
+  targetEl: document.getElementById("agents-wizard-target") as HTMLParagraphElement,
+  goalInput: document.getElementById("agents-wizard-goal") as HTMLTextAreaElement,
+  previewWrap: document.getElementById("agents-wizard-preview-wrap") as HTMLDivElement,
+  previewInput: document.getElementById("agents-wizard-preview") as HTMLTextAreaElement,
+  statusEl: document.getElementById("agents-wizard-status") as HTMLParagraphElement,
+  btnSkip: document.getElementById("btn-agents-wizard-skip") as HTMLButtonElement,
+  btnTemplate: document.getElementById("btn-agents-wizard-template") as HTMLButtonElement,
+  btnGenerate: document.getElementById("btn-agents-wizard-generate") as HTMLButtonElement,
+  btnSave: document.getElementById("btn-agents-wizard-save") as HTMLButtonElement,
+  getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
+  requireTauri,
+  refreshFileTree: () => refreshFileTree(),
+  openFileByPath: (p) => openFileByPath(p),
+  setStatus,
+  attachDialogLightDismiss,
+});
 
 // --- Parsing & serializing `# %%` cells ------------------------------------
 
@@ -773,7 +823,7 @@ const cellLifecycleCtrl = createCellLifecycleController({
   getRootDir: () => rootDir,
   getCurrentConfig: () => currentConfig,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   getDirty: () => dirty,
   setDirty: (val) => { dirty = val; },
   getAutoSaveTimer: () => autoSaveTimer,
@@ -1473,7 +1523,7 @@ const aiChatPanelCtrl = createAiChatPanelController({
   getActiveConfig: () => currentConfig,
   getSessionRuntimeExports: () => sessionRuntimeExports,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   getActiveTabSerializedContent,
   getCsvEditor,
   getLatexEditor,
@@ -1609,7 +1659,7 @@ const voicePttCtrl = createVoicePttController({
   getSessionRuntimeExports: () => sessionRuntimeExports,
   getRootDir: () => rootDir,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   openSettingsTab,
   serializeDocument,
   createCellCard,

@@ -74,6 +74,12 @@ export interface FileExplorerDeps {
   fileTreeEl: HTMLDivElement;
   sidebarRootNameEl: HTMLSpanElement;
   attachDialogLightDismiss: (dialog: HTMLDialogElement) => void;
+  onProjectOrFolderOpened?: (info: {
+    kind: "folder" | "project";
+    folderPath: string;
+    displayName: string;
+    key: string;
+  }) => void | Promise<void>;
 }
 
 export interface FileExplorerController {
@@ -1089,6 +1095,12 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     if (!cfg?.python_path) {
       await deps.autoSelectWorkspacePython(folderPath);
     }
+    await deps.onProjectOrFolderOpened?.({
+      kind: "folder",
+      folderPath,
+      displayName: pathBasename(folderPath),
+      key: folderPath,
+    });
   }
 
   async function addFoldersToWorkspace(): Promise<void> {
@@ -1128,6 +1140,12 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
       if (!cfg?.python_path) {
         await deps.autoSelectWorkspacePython(deps.getRootDir()!);
       }
+      await deps.onProjectOrFolderOpened?.({
+        kind: "folder",
+        folderPath: deps.getRootDir()!,
+        displayName: pathBasename(deps.getRootDir()!),
+        key: deps.getRootDir()!,
+      });
     }
   }
 
@@ -1359,6 +1377,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
 
     deps.saveSessionState();
     deps.setStatus(`Opened project "${projectLabel}"`);
+    const primaryProjectFolder = project.roots.find((r) => r.kind === "folder")?.path;
+    if (primaryProjectFolder) {
+      await deps.onProjectOrFolderOpened?.({
+        kind: "project",
+        folderPath: primaryProjectFolder,
+        displayName: projectLabel,
+        key: projectPath,
+      });
+    }
   }
 
   async function openProjectDialog(): Promise<void> {

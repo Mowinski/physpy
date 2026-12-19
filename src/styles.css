@@ -2606,6 +2606,48 @@ dialog::backdrop {
   gap: 8px;
 }
 
+.agents-wizard-target {
+  word-break: break-all;
+  margin-bottom: 6px;
+}
+
+.agents-wizard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.agents-wizard-field label {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.agents-wizard-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid #3e4451;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.agents-wizard-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.agents-wizard-preview {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 #btn-reset-managed-python {
   margin-right: auto;
 }

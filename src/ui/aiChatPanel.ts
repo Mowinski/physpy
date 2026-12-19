@@ -46,7 +46,7 @@ export interface AiChatPanelDeps {
   getActiveConfig: () => backend.AppConfig | null;
   getSessionRuntimeExports: () => Record<string, string>;
   getActiveAiProvider: () => string;
-  getActiveAiSystemPrompt: () => string;
+  getActiveAiSystemPrompt: () => string | Promise<string>;
   getActiveTabSerializedContent: () => string;
   getCsvEditor: () => CsvEditorController;
   getLatexEditor: () => LatexEditorController;
@@ -1454,6 +1454,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
         : {};
 
       const activeProvider = deps.getActiveAiProvider();
+      const extraSystemPrompt = await deps.getActiveAiSystemPrompt();
       const res =
         activeProvider === "physpy_cloud"
           ? await callCloudAiChat({
@@ -1461,7 +1462,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
               notebookSource: "",
               exports: exportsPayload,
               contextFiles,
-              extraSystemPrompt: deps.getActiveAiSystemPrompt(),
+              extraSystemPrompt,
             })
           : await backend.aiChat({
               messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
@@ -1469,6 +1470,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
               exports: exportsPayload,
               contextFiles,
               workspaceDir: deps.getRootDir(),
+              extraSystemPrompt,
             });
 
       session.updatedAt = Date.now();

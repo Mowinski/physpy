@@ -1034,6 +1034,45 @@
       </form>
     </dialog>
 
+    <dialog id="agents-md-wizard-dialog" closedby="any" class="export-html-modal agents-wizard-modal" aria-labelledby="agents-wizard-title" style="max-width: 560px;">
+      <form id="agents-wizard-form" method="dialog">
+        <h2 id="agents-wizard-title">Utworzyć plik AGENTS.md dla projektu?</h2>
+        <p id="agents-wizard-target" class="dialog-hint agents-wizard-target"></p>
+        <p class="dialog-hint">
+          Plik <code>AGENTS.md</code> przekazuje asystentowi AI stałe instrukcje dla tego projektu (np. układ jednostek, styl wykresów, język, konwencje obliczeń).
+        </p>
+
+        <div class="agents-wizard-field">
+          <label for="agents-wizard-goal">Co planujesz robić w tym projekcie?</label>
+          <textarea
+            id="agents-wizard-goal"
+            class="agents-wizard-textarea"
+            rows="3"
+            placeholder="np. Analiza pomiarów z laboratorium fizyki w układzie SI, wykresy w matplotlib z niepewnościami pomiarowymi, zwięzłe odpowiedzi po polsku..."
+          ></textarea>
+        </div>
+
+        <div id="agents-wizard-preview-wrap" class="agents-wizard-field" hidden>
+          <label for="agents-wizard-preview">Podgląd pliku AGENTS.md (możesz edytować przed zapisem):</label>
+          <textarea
+            id="agents-wizard-preview"
+            class="agents-wizard-textarea agents-wizard-preview"
+            rows="10"
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <p id="agents-wizard-status" class="dialog-hint" style="min-height: 1.2em; margin-top: 6px;"></p>
+
+        <div class="dialog-footer">
+          <button type="button" id="btn-agents-wizard-skip">Nie teraz</button>
+          <button type="button" id="btn-agents-wizard-template">Pusty szablon</button>
+          <button type="button" id="btn-agents-wizard-generate" class="primary">Wygeneruj z AI ✨</button>
+          <button type="submit" id="btn-agents-wizard-save" class="primary" hidden>Zapisz AGENTS.md</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="plot-lightbox-dialog" class="plot-lightbox-modal">
       <div class="plot-lightbox-toolbar">
         <span id="plot-lightbox-title" class="plot-lightbox-title">Plot Inspector</span>
