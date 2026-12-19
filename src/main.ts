@@ -764,7 +764,7 @@ const openFileByPath = fileExplorerCtrl.openFileByPath;
 
 const agentsMdWizardCtrl = createAgentsMdWizardController({
   dialog: document.getElementById("agents-md-wizard-dialog") as HTMLDialogElement,
-  form: document.getElementById("agents-md-wizard-form") as HTMLFormElement,
+  form: document.getElementById("agents-wizard-form") as HTMLFormElement,
   targetEl: document.getElementById("agents-wizard-target") as HTMLParagraphElement,
   goalInput: document.getElementById("agents-wizard-goal") as HTMLTextAreaElement,
   previewWrap: document.getElementById("agents-wizard-preview-wrap") as HTMLDivElement,
