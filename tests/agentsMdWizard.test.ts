@@ -187,4 +187,36 @@ describe("createAgentsMdWizardController", () => {
       expect(openFileByPath).toHaveBeenCalledWith("/proj/new/AGENTS.md");
     });
   });
+
+  it("opens in regenerate mode with existing AGENTS.md content and updates it via AI", async () => {
+    const { dialog, ctrl } = setupDialogDom();
+    mockReadFileByPath.mockResolvedValueOnce("# Existing\n- Old rule");
+    mockListDir.mockResolvedValueOnce([]);
+    mockCallCloudAiChat.mockResolvedValueOnce({
+      reply: "# Updated\n- New rule",
+      model: "gemini-2.5-flash",
+    });
+
+    await ctrl.openForPathOrFolder("/proj/existing/AGENTS.md");
+
+    expect(dialog.showModal).toHaveBeenCalledTimes(1);
+    const previewWrap = document.getElementById("agents-wizard-preview-wrap") as HTMLDivElement;
+    const previewInput = document.getElementById("agents-wizard-preview") as HTMLTextAreaElement;
+    const btnGen = document.getElementById("btn-agents-wizard-generate") as HTMLButtonElement;
+    expect(previewWrap.hidden).toBe(false);
+    expect(previewInput.value).toBe("# Existing\n- Old rule");
+    expect(btnGen.textContent).toBe("Przegeneruj z AI ✨");
+
+    const goalInput = document.getElementById("agents-wizard-goal") as HTMLTextAreaElement;
+    goalInput.value = "Dodaj regułę o jednostkach CGS";
+    btnGen.click();
+
+    await vi.waitFor(() => {
+      expect(mockCallCloudAiChat).toHaveBeenCalledTimes(1);
+    });
+    const sentPrompt = mockCallCloudAiChat.mock.calls[0][0].messages[0].content as string;
+    expect(sentPrompt).toContain("# Existing\n- Old rule");
+    expect(sentPrompt).toContain("Dodaj regułę o jednostkach CGS");
+    expect(previewInput.value).toBe("# Updated\n- New rule");
+  });
 });

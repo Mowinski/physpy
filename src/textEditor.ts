@@ -14,13 +14,16 @@ export interface TextEditorOptions {
   onChange: () => void;
   onSave: () => Promise<void> | void;
   onBlur?: () => void;
+  onRegenerateAgentsMd?: (filePath: string) => void | Promise<void>;
 }
 
 export class TextEditorController {
   private readonly opts: TextEditorOptions;
   private readonly pathEl: HTMLSpanElement;
   private readonly badgeEl: HTMLSpanElement;
+  private readonly btnRegenAgents: HTMLButtonElement;
   private readonly cmHost: HTMLDivElement;
+  private currentFilePath: string | null = null;
   private view: EditorView;
   private suppressChange = false;
 
@@ -36,11 +39,26 @@ export class TextEditorController {
     this.pathEl = document.createElement("span");
     this.pathEl.className = "text-editor-path";
 
+    const rightControls = document.createElement("div");
+    rightControls.className = "text-editor-toolbar-right";
+
+    this.btnRegenAgents = document.createElement("button");
+    this.btnRegenAgents.type = "button";
+    this.btnRegenAgents.className = "text-editor-action-btn";
+    this.btnRegenAgents.textContent = "✨ Przegeneruj z AI";
+    this.btnRegenAgents.hidden = true;
+    this.btnRegenAgents.addEventListener("click", () => {
+      if (this.currentFilePath) {
+        void this.opts.onRegenerateAgentsMd?.(this.currentFilePath);
+      }
+    });
+
     this.badgeEl = document.createElement("span");
     this.badgeEl.className = "text-editor-badge";
     this.badgeEl.textContent = "Markdown / Text";
 
-    toolbar.append(this.pathEl, this.badgeEl);
+    rightControls.append(this.btnRegenAgents, this.badgeEl);
+    toolbar.append(this.pathEl, rightControls);
 
     this.cmHost = document.createElement("div");
     this.cmHost.className = "text-editor-cm-host";
@@ -99,7 +117,12 @@ export class TextEditorController {
       if (opts?.viewState?.scrollTop !== undefined) {
         this.view.scrollDOM.scrollTop = opts.viewState.scrollTop;
       }
-      this.pathEl.textContent = opts?.path || "Untitled";
+      this.currentFilePath = opts?.path ?? null;
+      this.pathEl.textContent = this.currentFilePath || "Untitled";
+      const isAgentsMd = Boolean(
+        this.currentFilePath && /(?:^|[\\/])AGENTS\.md$/i.test(this.currentFilePath.trim()),
+      );
+      this.btnRegenAgents.hidden = !isAgentsMd || !this.opts.onRegenerateAgentsMd;
       this.markSaved(!opts?.dirty);
     } finally {
       this.suppressChange = false;

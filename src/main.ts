@@ -208,6 +208,7 @@ function getTextEditor(): TextEditorController {
         await saveFile();
       },
       onBlur: () => handleEditorBlur(),
+      onRegenerateAgentsMd: (filePath) => agentsMdWizardCtrl.openForPathOrFolder(filePath),
     });
   }
   return textEditor;
@@ -776,6 +777,7 @@ const fileExplorerCtrl = createFileExplorerController({
   sidebarRootNameEl,
   attachDialogLightDismiss,
   onProjectOrFolderOpened: (info) => agentsMdWizardCtrl.maybePromptForFolderOrProject(info),
+  onOpenAgentsMdWizard: (p, name) => agentsMdWizardCtrl.openForPathOrFolder(p, name),
 });
 const toggleSidebar = fileExplorerCtrl.toggleSidebar;
 const highlightActiveFileInTree = fileExplorerCtrl.highlightActiveFileInTree;

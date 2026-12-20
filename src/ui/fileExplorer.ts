@@ -80,6 +80,7 @@ export interface FileExplorerDeps {
     displayName: string;
     key: string;
   }) => void | Promise<void>;
+  onOpenAgentsMdWizard?: (folderOrFilePath: string, displayName?: string) => void | Promise<void>;
 }
 
 export interface FileExplorerController {
@@ -692,6 +693,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
           { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
         );
       }
+      if (/(?:^|[\\/])AGENTS\.md$/i.test(entry.path) && deps.onOpenAgentsMdWizard) {
+        actions.push(
+          { separator: true },
+          {
+            label: "✨ Przegeneruj AGENTS.md z AI…",
+            run: () => void deps.onOpenAgentsMdWizard?.(entry.path),
+          },
+        );
+      }
       actions.push(
         { separator: true },
         deps.buildCopyPathAction(entry.path),
@@ -774,6 +784,14 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         },
         { label: "New File…", run: () => promptNewFileIn(root.path) },
         { label: "New Folder…", run: () => promptNewFolderIn(root.path) },
+        ...(deps.onOpenAgentsMdWizard
+          ? [
+              {
+                label: "✨ Wygeneruj / Przegeneruj AGENTS.md…",
+                run: () => void deps.onOpenAgentsMdWizard?.(root.path, getWorkspaceRootDisplayName(root)),
+              },
+            ]
+          : []),
         { separator: true },
         ...buildFileOpsMenuActions(root.path, true, root.path),
         { separator: true },

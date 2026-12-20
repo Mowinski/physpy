@@ -1,6 +1,7 @@
 import { AGENTS_MD_FILENAME } from "../agentsMd";
 import * as backend from "../backend";
 import { callCloudAiChat } from "../firebaseCloud";
+import { getBasename, getParentDir } from "../pathUtils";
 
 const PROMPTED_STORAGE_KEY = "physpy_agents_md_prompted_v1";
 
@@ -32,9 +33,15 @@ export interface AgentsMdWizardDeps {
   storage?: Storage;
 }
 
+export interface OpenAgentsMdWizardOptions {
+  isRegenerate?: boolean;
+  existingContent?: string;
+}
+
 export interface AgentsMdWizardController {
   maybePromptForFolderOrProject: (target: AgentsMdWizardTarget) => Promise<void>;
-  openForTarget: (target: AgentsMdWizardTarget) => void;
+  openForTarget: (target: AgentsMdWizardTarget, opts?: OpenAgentsMdWizardOptions) => void;
+  openForPathOrFolder: (folderOrFilePath: string, displayName?: string) => Promise<void>;
 }
 
 function normalizeKey(value: string): string {
@@ -115,24 +122,37 @@ export function buildAgentsMdGenerationPrompt(
   displayName: string,
   userGoal: string,
   topLevelFiles: string[],
+  existingContent?: string,
 ): string {
   const filesSection =
     topLevelFiles.length > 0
       ? `Pliki i katalogi w folderze projektu:\n${topLevelFiles.slice(0, 25).map((f) => `- ${f}`).join("\n")}`
       : "Folder projektu nie zawiera jeszcze żadnych widocznych plików.";
 
+  const cleanExisting = existingContent?.trim();
+  const existingSection = cleanExisting
+    ? [
+        "",
+        "Obecna treść pliku `AGENTS.md` (zaktualizuj ją lub przegeneruj zgodnie z opisem użytkownika):",
+        "```markdown",
+        cleanExisting.slice(0, 8000),
+        "```",
+      ]
+    : [];
+
   return [
-    `Wygeneruj plik \`AGENTS.md\` dla projektu PhysPy o nazwie "${displayName}".`,
+    `${cleanExisting ? "Zaktualizuj / przegeneruj" : "Wygeneruj"} plik \`AGENTS.md\` dla projektu PhysPy o nazwie "${displayName}".`,
     `Plik \`AGENTS.md\` będzie automatycznie dołączany do instrukcji systemowych asystenta LLM podczas pracy w tym projekcie (analiza fizyczna, skrypty Python/PhysPy, wykresy, dokumentacja LaTeX/Markdown).`,
     "",
-    "Opis od użytkownika (co chce robić w tym projekcie):",
-    userGoal.trim(),
+    "Opis od użytkownika (co chce robić w tym projekcie / co zmienić):",
+    userGoal.trim() || "Przegeneruj i uporządkuj instrukcje projektu na podstawie obecnej zawartości i plików.",
     "",
     filesSection,
+    ...existingSection,
     "",
     "Wymagania dotyczące wyniku:",
     "- Zwróć WYŁĄCZNIE gotową treść pliku `AGENTS.md` w formacie Markdown (bez komentarza przed ani po).",
-    "- Użyj języka pasującego do opisu użytkownika.",
+    "- Użyj języka pasującego do opisu użytkownika (lub obecnego pliku `AGENTS.md`).",
     "- Bądź zwięzły, konkretny i praktyczny (nagłówki + punktory z zasadami dla LLM: konwencje kodu/jednostek, wykresy, język, struktura obliczeń).",
   ].join("\n");
 }
@@ -144,6 +164,7 @@ export function createAgentsMdWizardController(
   let activeTarget: AgentsMdWizardTarget | null = null;
   let activeAgentsPath = "";
   let busy = false;
+  let isRegenerateMode = false;
 
   deps.attachDialogLightDismiss?.(deps.dialog);
 
@@ -155,27 +176,72 @@ export function createAgentsMdWizardController(
     deps.btnTemplate.disabled = nextBusy;
     deps.btnGenerate.disabled = nextBusy;
     deps.btnSave.disabled = nextBusy;
-    deps.btnGenerate.textContent = nextBusy ? "Generowanie…" : "Wygeneruj z AI ✨";
+    const regenLabel = isRegenerateMode || !deps.previewWrap.hidden ? "Przegeneruj z AI ✨" : "Wygeneruj z AI ✨";
+    deps.btnGenerate.textContent = nextBusy ? "Generowanie…" : regenLabel;
     deps.statusEl.textContent = statusText;
     deps.statusEl.className = isError ? "dialog-error" : "dialog-hint";
   }
 
-  function openForTarget(target: AgentsMdWizardTarget): void {
+  function openForTarget(target: AgentsMdWizardTarget, opts?: OpenAgentsMdWizardOptions): void {
     activeTarget = target;
     activeAgentsPath = joinAgentsMdFilePath(target.folderPath);
     markAgentsMdPrompted([target.key, target.folderPath], storage);
 
+    const existing = opts?.existingContent?.trim() ?? "";
+    isRegenerateMode = Boolean(opts?.isRegenerate || existing);
+
+    const titleEl = deps.dialog.querySelector<HTMLElement>("#agents-wizard-title");
+    if (titleEl) {
+      titleEl.textContent = isRegenerateMode
+        ? "Przegeneruj plik AGENTS.md"
+        : "Utworzyć plik AGENTS.md dla projektu?";
+    }
+
     const kindLabel = target.kind === "project" ? "projekt" : "folder";
-    deps.targetEl.textContent = `Otwarto nowy ${kindLabel}: ${target.displayName} (${activeAgentsPath})`;
+    deps.targetEl.textContent = isRegenerateMode
+      ? `Plik docelowy: ${activeAgentsPath}`
+      : `Otwarto nowy ${kindLabel}: ${target.displayName} (${activeAgentsPath})`;
     deps.goalInput.value = "";
-    deps.previewInput.value = "";
-    deps.previewWrap.hidden = true;
-    deps.btnSave.hidden = true;
+    deps.previewInput.value = existing;
+    deps.previewWrap.hidden = !isRegenerateMode;
+    deps.btnSave.hidden = !isRegenerateMode;
+    deps.btnTemplate.hidden = isRegenerateMode;
+    deps.btnSkip.textContent = isRegenerateMode ? "Anuluj" : "Nie teraz";
     setBusy(false, "");
 
     deps.dialog.returnValue = "";
     deps.dialog.showModal();
     deps.goalInput.focus();
+  }
+
+  async function openForPathOrFolder(folderOrFilePath: string, displayName?: string): Promise<void> {
+    if (!deps.requireTauri()) return;
+    const trimmed = folderOrFilePath.trim();
+    if (!trimmed) return;
+    const isAgentsFile = /(?:^|[\\/])AGENTS\.md$/i.test(trimmed);
+    const folderPath = isAgentsFile ? (getParentDir(trimmed) || ".") : trimmed;
+    const name = displayName?.trim() || getBasename(folderPath) || "Projekt";
+    const candidatePath = joinAgentsMdFilePath(folderPath);
+
+    let existingContent = "";
+    try {
+      existingContent = await backend.readFileByPath(candidatePath);
+    } catch {
+      existingContent = "";
+    }
+
+    openForTarget(
+      {
+        kind: "folder",
+        folderPath,
+        displayName: name,
+        key: folderPath,
+      },
+      {
+        isRegenerate: existingContent.trim().length > 0,
+        existingContent,
+      },
+    );
   }
 
   async function maybePromptForFolderOrProject(target: AgentsMdWizardTarget): Promise<void> {
@@ -217,7 +283,8 @@ export function createAgentsMdWizardController(
   async function generateWithAi(): Promise<void> {
     if (!activeTarget || busy) return;
     const goal = deps.goalInput.value.trim();
-    if (!goal) {
+    const existingPreview = deps.previewInput.value.trim();
+    if (!goal && !existingPreview) {
       setBusy(false, "Opisz krótko, co chcesz robić w tym projekcie, lub wybierz „Pusty szablon”.", true);
       deps.goalInput.focus();
       return;
@@ -236,7 +303,12 @@ export function createAgentsMdWizardController(
       // Ignore directory listing failures
     }
 
-    const prompt = buildAgentsMdGenerationPrompt(activeTarget.displayName, goal, topLevelFiles);
+    const prompt = buildAgentsMdGenerationPrompt(
+      activeTarget.displayName,
+      goal,
+      topLevelFiles,
+      existingPreview || undefined,
+    );
     const activeProvider = deps.getActiveAiProvider();
 
     try {
@@ -300,5 +372,6 @@ export function createAgentsMdWizardController(
   return {
     maybePromptForFolderOrProject,
     openForTarget,
+    openForPathOrFolder,
   };
 }
