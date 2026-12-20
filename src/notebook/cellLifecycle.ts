@@ -334,7 +334,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
   function persistCollapsedStateForActiveTab() {
     const cur = deps.getActiveTab();
-    if (cur && cur.kind !== "settings" && cur.kind !== "csv" && cur.kind !== "latex") {
+    if (cur && cur.kind !== "settings" && cur.kind !== "csv" && cur.kind !== "latex" && cur.kind !== "text") {
       cur.collapsedCells = deps.getCells().map((c) => c.collapseMode);
     }
     if (!deps.getCurrentPath()) return;

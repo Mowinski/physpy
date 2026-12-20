@@ -2254,7 +2254,8 @@ dialog::backdrop {
 #publish-cloud-dialog[open],
 #var-desc-dialog[open],
 #text-prompt-dialog[open],
-#confirm-dialog[open] {
+#confirm-dialog[open],
+#agents-md-wizard-dialog[open] {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border-subtle);
@@ -2270,7 +2271,8 @@ dialog::backdrop {
 #publish-cloud-dialog h2,
 #var-desc-dialog h2,
 #text-prompt-dialog h2,
-#confirm-dialog h2 {
+#confirm-dialog h2,
+#agents-md-wizard-dialog h2 {
   margin: 0 0 10px;
   font-size: 16px;
   color: #ffffff;
@@ -2627,15 +2629,19 @@ dialog::backdrop {
 .agents-wizard-textarea {
   width: 100%;
   box-sizing: border-box;
-  background: var(--bg-elev);
+  background: var(--bg);
   color: var(--text);
-  border: 1px solid #3e4451;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 13px;
   font-family: inherit;
   line-height: 1.45;
   resize: vertical;
+}
+
+.agents-wizard-modal .dialog-footer {
+  margin-top: 12px;
 }
 
 .agents-wizard-textarea:focus {
@@ -6080,18 +6086,62 @@ dialog::backdrop {
 }
 
 /* LaTeX (.tex) Editor & Auto-Build on Save View */
-#latex-view[hidden] {
+#latex-view[hidden],
+#text-view[hidden] {
   display: none !important;
 }
 
 #latex-view,
-.latex-editor-root {
+#text-view,
+.latex-editor-root,
+.text-editor-root {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: #1e222a;
+}
+
+.text-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.text-editor-path {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-editor-cm-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.text-editor-cm-host .cm-editor {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  font-size: 14px;
+}
+
+.text-editor-cm-host .cm-scroller {
+  overflow: auto;
 }
 
 .latex-toolbar {

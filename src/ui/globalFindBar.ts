@@ -1,6 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import { clearFindHighlights, setFindHighlights } from "../editor/setup";
 import type { LatexEditorController } from "../latexEditor";
+import type { TextEditorController } from "../textEditor";
 import type { CellCollapseMode, CellState, TabDoc } from "../types";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -9,6 +10,7 @@ export interface GlobalFindBarDeps {
   getCells: () => CellState[];
   getActiveTab: () => TabDoc | undefined;
   getLatexEditor: () => LatexEditorController | null;
+  getTextEditor?: () => TextEditorController | null;
   applyCellKindUI: (cell: CellState) => void;
   setCellCollapseMode: (cell: CellState, mode: CellCollapseMode, persist?: boolean) => void;
   markDirty: () => void;
@@ -88,8 +90,11 @@ export function createGlobalFindBarController(deps: GlobalFindBarDeps): GlobalFi
     const needle = findCaseSensitive ? query : query.toLowerCase();
     const curTab = deps.getActiveTab();
     const latexEd = deps.getLatexEditor();
+    const textEd = deps.getTextEditor?.();
     if (curTab?.kind === "latex" && latexEd) {
       collectMatchesInView(latexEd.getEditorView(), needle);
+    } else if (curTab?.kind === "text" && textEd) {
+      collectMatchesInView(textEd.getEditorView(), needle);
     } else {
       for (const c of deps.getCells()) {
         if (c.kind === "media") continue;
