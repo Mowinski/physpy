@@ -78,6 +78,7 @@ export interface TabsManagerDeps {
   clearAutoSaveTimer: () => void;
   saveFile: () => Promise<boolean>;
   updateCollapseToolbarButtons: () => void;
+  onOpenTabInSplit?: (tab: TabDoc) => void | Promise<void>;
 }
 
 export interface TabsManagerController {
@@ -419,6 +420,15 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
         hideTabTooltip();
         const idx = deps.getTabs().indexOf(tab);
         deps.openContextMenu(e.clientX, e.clientY, [
+          ...(deps.onOpenTabInSplit && tab.kind !== "settings"
+            ? [
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenTabInSplit?.(tab),
+                },
+                { separator: true },
+              ]
+            : []),
           { label: "Close", shortcut: formatKeybindingBadge(getKeybinding("close_tab")), run: () => closeTab(tab.id) },
           {
             label: "Close Others",

@@ -31,6 +31,7 @@ import { PdfViewerController } from "./pdfViewer";
 import { toRelativePath } from "./pathUtils";
 import { combineSystemPrompts, loadAgentsMdInstructions } from "./agentsMd";
 import { createAgentsMdWizardController } from "./ui/agentsMdWizard";
+import { createSecondaryPaneController } from "./ui/secondaryPane";
 import {
   type WorkspaceRoot,
   getPrimaryRootDir,
@@ -486,6 +487,10 @@ const tabsManagerCtrl = createTabsManagerController({
   clearAutoSaveTimer: () => clearTimeout(autoSaveTimer),
   saveFile: () => saveFile(),
   updateCollapseToolbarButtons: () => updateCollapseToolbarButtons(),
+  onOpenTabInSplit: (tab) => {
+    const serialized = tab.id === activeTabId ? getActiveTabSerializedContent() : tab.content;
+    void secondaryPaneCtrl.openTab(tab, serialized);
+  },
 });
 const saveActiveTabSnapshot = tabsManagerCtrl.saveActiveTabSnapshot;
 const saveSessionState = tabsManagerCtrl.saveSessionState;
@@ -778,6 +783,7 @@ const fileExplorerCtrl = createFileExplorerController({
   attachDialogLightDismiss,
   onProjectOrFolderOpened: (info) => agentsMdWizardCtrl.maybePromptForFolderOrProject(info),
   onOpenAgentsMdWizard: (p, name) => agentsMdWizardCtrl.openForPathOrFolder(p, name),
+  onOpenFileInSplit: (p) => secondaryPaneCtrl.openPath(p),
 });
 const toggleSidebar = fileExplorerCtrl.toggleSidebar;
 const highlightActiveFileInTree = fileExplorerCtrl.highlightActiveFileInTree;
@@ -795,6 +801,31 @@ const openProjectDialog = fileExplorerCtrl.openProjectDialog;
 const refreshFileTree = fileExplorerCtrl.refreshFileTree;
 const changeRootFolder = fileExplorerCtrl.changeRootFolder;
 const openFileByPath = fileExplorerCtrl.openFileByPath;
+
+const secondaryPaneCtrl = createSecondaryPaneController({
+  paneEl: $<HTMLElement>("secondary-pane"),
+  resizerEl: $<HTMLElement>("split-resizer"),
+  isImagePath,
+  isPdfPath,
+  fileIcon,
+  mimeForPath: (p) => mimeForPath(p),
+  onSaveFile: async (path, content) => {
+    await backend.writeFileByPath(path, content);
+    const matchingTab = tabs.find((t) => t.path === path);
+    if (matchingTab) {
+      matchingTab.content = content;
+      matchingTab.dirty = false;
+      if (matchingTab.id === activeTabId) {
+        dirty = false;
+        updateTitle();
+      }
+      renderTabsBar();
+    }
+  },
+  onOpenInPrimary: (path) => openFileByPath(path, { skipUnsupportedConfirm: true }),
+  onRegenerateAgentsMd: (path) => agentsMdWizardCtrl.openForPathOrFolder(path),
+  setStatus,
+});
 
 const agentsMdWizardCtrl = createAgentsMdWizardController({
   dialog: document.getElementById("agents-md-wizard-dialog") as HTMLDialogElement,
@@ -1197,6 +1228,18 @@ $("btn-add-to-workspace").addEventListener("click", (e) => {
 $("btn-change-folder").addEventListener("click", () => void changeRootFolder());
 $("btn-refresh-tree").addEventListener("click", () => void refreshFileTree());
 $("btn-new-tab").addEventListener("click", () => createNewTab());
+$("btn-split-right")?.addEventListener("click", () => {
+  if (secondaryPaneCtrl.isOpen()) {
+    secondaryPaneCtrl.close();
+    return;
+  }
+  const cur = activeTab();
+  if (cur && cur.kind !== "settings") {
+    void secondaryPaneCtrl.openTab(cur, getActiveTabSerializedContent());
+  } else {
+    setStatus("Open a file tab first to split right");
+  }
+});
 $("btn-empty-new-tab").addEventListener("click", () => createNewTab());
 $("btn-empty-open-file").addEventListener("click", () => void openFile());
 $("btn-run-all").addEventListener("click", wrap(runAllCells));

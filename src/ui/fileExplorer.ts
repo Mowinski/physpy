@@ -81,6 +81,7 @@ export interface FileExplorerDeps {
     key: string;
   }) => void | Promise<void>;
   onOpenAgentsMdWizard?: (folderOrFilePath: string, displayName?: string) => void | Promise<void>;
+  onOpenFileInSplit?: (filePath: string) => void | Promise<void>;
 }
 
 export interface FileExplorerController {
@@ -672,6 +673,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         actions.push(
           { label: "New File…", run: () => promptNewFileIn(parentDir) },
           { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+          ...(deps.onOpenFileInSplit && deps.isSupportedFilePath(entry.path)
+            ? [
+                { separator: true },
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenFileInSplit?.(entry.path),
+                },
+              ]
+            : []),
           { separator: true },
           ...buildFileOpsMenuActions(entry.path, false, parentDir),
           { separator: true },
@@ -685,6 +695,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         actions.push(
           { label: "New File…", run: () => promptNewFileIn(parentDir) },
           { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+          ...(deps.onOpenFileInSplit && deps.isSupportedFilePath(entry.path)
+            ? [
+                { separator: true },
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenFileInSplit?.(entry.path),
+                },
+              ]
+            : []),
           { separator: true },
           ...buildFileOpsMenuActions(entry.path, false, parentDir),
           { separator: true },

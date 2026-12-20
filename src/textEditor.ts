@@ -3,6 +3,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, keymap } from "@codemirror/view";
+import { renderMarkdownWithLatex } from "./markdownLatex";
 
 export interface TextViewState {
   scrollTop: number;
@@ -17,15 +18,44 @@ export interface TextEditorOptions {
   onRegenerateAgentsMd?: (filePath: string) => void | Promise<void>;
 }
 
+/**
+ * Computes proportional target scrollTop for synchronized scrolling between two panes.
+ */
+export function computeProportionalScrollTop(
+  sourceScrollTop: number,
+  sourceScrollHeight: number,
+  sourceClientHeight: number,
+  targetScrollHeight: number,
+  targetClientHeight: number,
+): number {
+  const sourceMax = sourceScrollHeight - sourceClientHeight;
+  const targetMax = targetScrollHeight - targetClientHeight;
+  if (sourceMax <= 0 || targetMax <= 0) return 0;
+  const ratio = Math.max(0, Math.min(1, sourceScrollTop / sourceMax));
+  return Math.round(ratio * targetMax);
+}
+
+export function isMarkdownFilePath(path: string | null | undefined): boolean {
+  return Boolean(path && /\.md$/i.test(path.trim()));
+}
+
 export class TextEditorController {
   private readonly opts: TextEditorOptions;
   private readonly pathEl: HTMLSpanElement;
   private readonly badgeEl: HTMLSpanElement;
+  private readonly btnTogglePreview: HTMLButtonElement;
   private readonly btnRegenAgents: HTMLButtonElement;
+  private readonly splitEl: HTMLDivElement;
   private readonly cmHost: HTMLDivElement;
+  private readonly previewPane: HTMLDivElement;
+  private readonly previewContent: HTMLDivElement;
   private currentFilePath: string | null = null;
+  private isMarkdown = false;
+  private previewVisible = true;
   private view: EditorView;
   private suppressChange = false;
+  private syncingScrollFrom: "editor" | "preview" | null = null;
+  private scrollSyncTimer: number | undefined;
 
   constructor(opts: TextEditorOptions) {
     this.opts = opts;
@@ -42,6 +72,17 @@ export class TextEditorController {
     const rightControls = document.createElement("div");
     rightControls.className = "text-editor-toolbar-right";
 
+    this.btnTogglePreview = document.createElement("button");
+    this.btnTogglePreview.type = "button";
+    this.btnTogglePreview.className = "text-editor-toggle-btn is-active";
+    this.btnTogglePreview.textContent = "◫ Podgląd MD";
+    this.btnTogglePreview.title = "Pokaż/ukryj wyrenderowany podgląd Markdown obok";
+    this.btnTogglePreview.hidden = true;
+    this.btnTogglePreview.addEventListener("click", () => {
+      this.previewVisible = !this.previewVisible;
+      this.updatePreviewVisibility();
+    });
+
     this.btnRegenAgents = document.createElement("button");
     this.btnRegenAgents.type = "button";
     this.btnRegenAgents.className = "text-editor-action-btn";
@@ -57,13 +98,25 @@ export class TextEditorController {
     this.badgeEl.className = "text-editor-badge";
     this.badgeEl.textContent = "Markdown / Text";
 
-    rightControls.append(this.btnRegenAgents, this.badgeEl);
+    rightControls.append(this.btnTogglePreview, this.btnRegenAgents, this.badgeEl);
     toolbar.append(this.pathEl, rightControls);
+
+    this.splitEl = document.createElement("div");
+    this.splitEl.className = "text-editor-split";
 
     this.cmHost = document.createElement("div");
     this.cmHost.className = "text-editor-cm-host";
 
-    root.append(toolbar, this.cmHost);
+    this.previewPane = document.createElement("div");
+    this.previewPane.className = "text-editor-preview-pane";
+    this.previewPane.hidden = true;
+
+    this.previewContent = document.createElement("div");
+    this.previewContent.className = "text-editor-preview-content md-preview";
+    this.previewPane.append(this.previewContent);
+
+    this.splitEl.append(this.cmHost, this.previewPane);
+    root.append(toolbar, this.splitEl);
     opts.container.innerHTML = "";
     opts.container.appendChild(root);
 
@@ -71,6 +124,62 @@ export class TextEditorController {
       state: this.createState(""),
       parent: this.cmHost,
     });
+
+    this.attachSyncScroll();
+  }
+
+  private attachSyncScroll(): void {
+    const editorScroller = this.view.scrollDOM;
+    editorScroller.addEventListener("scroll", () => {
+      if (!this.isMarkdown || !this.previewVisible) return;
+      if (this.syncingScrollFrom === "preview") return;
+      this.syncingScrollFrom = "editor";
+      this.previewPane.scrollTop = computeProportionalScrollTop(
+        editorScroller.scrollTop,
+        editorScroller.scrollHeight,
+        editorScroller.clientHeight,
+        this.previewPane.scrollHeight,
+        this.previewPane.clientHeight,
+      );
+      window.clearTimeout(this.scrollSyncTimer);
+      this.scrollSyncTimer = window.setTimeout(() => {
+        this.syncingScrollFrom = null;
+      }, 30);
+    });
+
+    this.previewPane.addEventListener("scroll", () => {
+      if (!this.isMarkdown || !this.previewVisible) return;
+      if (this.syncingScrollFrom === "editor") return;
+      this.syncingScrollFrom = "preview";
+      editorScroller.scrollTop = computeProportionalScrollTop(
+        this.previewPane.scrollTop,
+        this.previewPane.scrollHeight,
+        this.previewPane.clientHeight,
+        editorScroller.scrollHeight,
+        editorScroller.clientHeight,
+      );
+      window.clearTimeout(this.scrollSyncTimer);
+      this.scrollSyncTimer = window.setTimeout(() => {
+        this.syncingScrollFrom = null;
+      }, 30);
+    });
+  }
+
+  private renderMarkdownPreview(): void {
+    if (!this.isMarkdown || !this.previewVisible) return;
+    this.previewContent.innerHTML = renderMarkdownWithLatex(this.view.state.doc.toString());
+  }
+
+  private updatePreviewVisibility(): void {
+    const show = this.isMarkdown && this.previewVisible;
+    this.previewPane.hidden = !show;
+    this.splitEl.classList.toggle("has-preview", show);
+    this.btnTogglePreview.hidden = !this.isMarkdown;
+    this.btnTogglePreview.classList.toggle("is-active", this.previewVisible);
+    this.btnTogglePreview.setAttribute("aria-pressed", String(this.previewVisible));
+    if (show) {
+      this.renderMarkdownPreview();
+    }
   }
 
   private createState(doc: string, cursor = 0): EditorState {
@@ -94,6 +203,7 @@ export class TextEditorController {
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !this.suppressChange) {
+            this.renderMarkdownPreview();
             this.opts.onChange();
           }
         }),
@@ -119,10 +229,15 @@ export class TextEditorController {
       }
       this.currentFilePath = opts?.path ?? null;
       this.pathEl.textContent = this.currentFilePath || "Untitled";
+      this.isMarkdown = isMarkdownFilePath(this.currentFilePath);
+      if (this.isMarkdown) {
+        this.previewVisible = true;
+      }
       const isAgentsMd = Boolean(
         this.currentFilePath && /(?:^|[\\/])AGENTS\.md$/i.test(this.currentFilePath.trim()),
       );
       this.btnRegenAgents.hidden = !isAgentsMd || !this.opts.onRegenerateAgentsMd;
+      this.updatePreviewVisibility();
       this.markSaved(!opts?.dirty);
     } finally {
       this.suppressChange = false;
@@ -134,7 +249,8 @@ export class TextEditorController {
   }
 
   markSaved(saved: boolean): void {
-    this.badgeEl.textContent = saved ? "Markdown / Text" : "Markdown / Text · Unsaved";
+    const label = this.isMarkdown ? "Markdown" : "Text";
+    this.badgeEl.textContent = saved ? label : `${label} · Unsaved`;
   }
 
   getViewState(): TextViewState {
