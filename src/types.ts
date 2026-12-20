@@ -1,6 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import type * as backend from "./backend";
 import type { CsvDelimiter, CsvViewMode } from "./csvEditor";
+import type { TextViewState } from "./textEditor";
 
 export type CellKind = "code" | "markdown" | "media" | "deps";
 export type CellCollapseMode = "expanded" | "output-only" | "collapsed";
@@ -89,7 +90,7 @@ export interface NotebookOutputsFile {
   cells: (SavedCellOutput | null)[];
 }
 
-export type TabKind = "notebook" | "settings" | "csv" | "latex" | "image" | "pdf";
+export type TabKind = "notebook" | "settings" | "csv" | "latex" | "text" | "image" | "pdf";
 
 export interface NotebookViewState {
   scrollTop: number;
@@ -133,6 +134,7 @@ export interface TabDoc {
   savedOutputs?: NotebookOutputsFile | null;
   notebookViewState?: NotebookViewState;
   latexViewState?: LatexViewState;
+  textViewState?: TextViewState;
   csvViewState?: CsvViewState;
   csvMode?: CsvViewMode;
   csvDelimiter?: CsvDelimiter;

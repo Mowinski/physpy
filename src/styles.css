@@ -360,6 +360,140 @@ body {
   overflow: hidden;
 }
 
+#workspace-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+
+#primary-pane {
+  flex: 1;
+  min-width: 240px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.split-resizer[hidden],
+.secondary-pane[hidden] {
+  display: none !important;
+}
+
+.split-resizer {
+  width: 5px;
+  cursor: col-resize;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.split-resizer:hover,
+.split-resizer.is-dragging {
+  background: var(--accent);
+}
+
+.secondary-pane {
+  width: 46%;
+  min-width: 260px;
+  max-width: 72%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.secondary-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.secondary-pane-title {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secondary-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.secondary-pane-btn {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.secondary-pane-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.secondary-pane-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.secondary-pane-host[hidden] {
+  display: none !important;
+}
+
+.secondary-pane-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.secondary-pane-image-host {
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+}
+
+.secondary-pane-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.secondary-pane-loading,
+.secondary-pane-error {
+  padding: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.secondary-pane-error {
+  color: var(--danger);
+}
+
 #variables-drawer {
   height: 210px;
   background: #1b1e23;
@@ -2254,7 +2388,8 @@ dialog::backdrop {
 #publish-cloud-dialog[open],
 #var-desc-dialog[open],
 #text-prompt-dialog[open],
-#confirm-dialog[open] {
+#confirm-dialog[open],
+#agents-md-wizard-dialog[open] {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border-subtle);
@@ -2270,7 +2405,8 @@ dialog::backdrop {
 #publish-cloud-dialog h2,
 #var-desc-dialog h2,
 #text-prompt-dialog h2,
-#confirm-dialog h2 {
+#confirm-dialog h2,
+#agents-md-wizard-dialog h2 {
   margin: 0 0 10px;
   font-size: 16px;
   color: #ffffff;
@@ -2604,6 +2740,52 @@ dialog::backdrop {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.agents-wizard-target {
+  word-break: break-all;
+  margin-bottom: 6px;
+}
+
+.agents-wizard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.agents-wizard-field label {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.agents-wizard-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.agents-wizard-modal .dialog-footer {
+  margin-top: 12px;
+}
+
+.agents-wizard-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.agents-wizard-preview {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 
 #btn-reset-managed-python {
@@ -6038,18 +6220,134 @@ dialog::backdrop {
 }
 
 /* LaTeX (.tex) Editor & Auto-Build on Save View */
-#latex-view[hidden] {
+#latex-view[hidden],
+#text-view[hidden] {
   display: none !important;
 }
 
 #latex-view,
-.latex-editor-root {
+#text-view,
+.latex-editor-root,
+.text-editor-root {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: #1e222a;
+}
+
+.text-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.text-editor-path {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-editor-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.text-editor-action-btn {
+  background: #2c4866;
+  color: #e6f2ff;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.text-editor-action-btn:hover {
+  filter: brightness(1.1);
+}
+
+.text-editor-toggle-btn {
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.text-editor-toggle-btn.is-active {
+  background: #223042;
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.text-editor-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+
+.text-editor-split.has-preview .text-editor-cm-host {
+  flex: 1 1 50%;
+  min-width: 0;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.text-editor-preview-pane[hidden] {
+  display: none !important;
+}
+
+.text-editor-preview-pane {
+  flex: 1 1 50%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg);
+  padding: 18px 24px;
+}
+
+.text-editor-preview-content {
+  max-width: 78ch;
+  margin: 0 auto;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.text-editor-cm-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.text-editor-cm-host .cm-editor {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  font-size: 14px;
+}
+
+.text-editor-cm-host .cm-scroller {
+  overflow: auto;
 }
 
 .latex-toolbar {

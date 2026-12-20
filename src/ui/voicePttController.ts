@@ -26,7 +26,7 @@ export interface VoicePttDeps {
   getSessionRuntimeExports: () => Record<string, string>;
   getRootDir: () => string | null;
   getActiveAiProvider: () => string;
-  getActiveAiSystemPrompt: () => string;
+  getActiveAiSystemPrompt: () => string | Promise<string>;
   openSettingsTab: (initialScope?: "global" | "workspace") => boolean;
   serializeDocument: () => string;
   createCellCard: (initial: ParsedCell, insertAt?: number) => CellState;
@@ -365,7 +365,7 @@ export function createVoicePttController(deps: VoicePttDeps): VoicePttController
       }
 
       const activeProvider = deps.getActiveAiProvider();
-      const extraSystemPrompt = deps.getActiveAiSystemPrompt();
+      const extraSystemPrompt = await deps.getActiveAiSystemPrompt();
 
       const res =
         activeProvider === "physpy_cloud" || getCurrentCloudUser() !== null
@@ -382,6 +382,7 @@ export function createVoicePttController(deps: VoicePttDeps): VoicePttController
               contextBefore,
               exports: exportsCtx,
               workspaceDir: deps.getRootDir(),
+              extraSystemPrompt,
             });
 
       let targetCell: CellState;

@@ -26,8 +26,12 @@ import {
 } from "./editor/symbols";
 import { CsvEditorController } from "./csvEditor";
 import { LatexEditorController } from "./latexEditor";
+import { TextEditorController } from "./textEditor";
 import { PdfViewerController } from "./pdfViewer";
 import { toRelativePath } from "./pathUtils";
+import { combineSystemPrompts, loadAgentsMdInstructions } from "./agentsMd";
+import { createAgentsMdWizardController } from "./ui/agentsMdWizard";
+import { createSecondaryPaneController } from "./ui/secondaryPane";
 import {
   type WorkspaceRoot,
   getPrimaryRootDir,
@@ -74,6 +78,10 @@ function isLatexPath(path: string | null | undefined): boolean {
   return !!path && /\.(tex|bib|sty|cls)$/i.test(path.trim());
 }
 
+function isTextPath(path: string | null | undefined): boolean {
+  return !!path && /\.(md|txt|json|toml|ya?ml)$/i.test(path.trim());
+}
+
 function isImagePath(path: string | null | undefined): boolean {
   return !!path && /\.(png|jpe?g|webp|svg|gif|bmp|ico)$/i.test(path.trim());
 }
@@ -93,6 +101,7 @@ function isSupportedFilePath(path: string | null | undefined): boolean {
 function resolveTabKindForPath(path: string | null | undefined): TabKind {
   if (isCsvPath(path)) return "csv";
   if (isLatexPath(path)) return "latex";
+  if (isTextPath(path)) return "text";
   if (isImagePath(path)) return "image";
   if (isPdfPath(path)) return "pdf";
   return "notebook";
@@ -127,10 +136,12 @@ const emptyWorkspaceEl = $<HTMLDivElement>("empty-workspace");
 const settingsViewEl = $<HTMLDivElement>("settings-view");
 const csvViewEl = $<HTMLDivElement>("csv-view");
 const latexViewEl = $<HTMLDivElement>("latex-view");
+const textViewEl = $<HTMLDivElement>("text-view");
 const imageViewEl = $<HTMLDivElement>("image-view");
 const pdfViewEl = $<HTMLDivElement>("pdf-view");
 let csvEditor: CsvEditorController | null = null;
 let latexEditor: LatexEditorController | null = null;
+let textEditor: TextEditorController | null = null;
 let pdfViewer: PdfViewerController | null = null;
 
 function getCsvEditor(): CsvEditorController {
@@ -180,10 +191,28 @@ function getLatexEditor(): LatexEditorController {
       setStatus: (msg) => setStatus(msg),
       onOpenTexLocation: (texFile, line) => openTexLocation(texFile, line),
       openContextMenu: (x, y, items) => openContextMenu(x, y, items),
-      getExtraSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+      getExtraSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
     });
   }
   return latexEditor;
+}
+
+function getTextEditor(): TextEditorController {
+  if (!textEditor) {
+    textEditor = new TextEditorController({
+      container: textViewEl,
+      onChange: () => {
+        markDirty();
+        textEditor?.markSaved(false);
+      },
+      onSave: async () => {
+        await saveFile();
+      },
+      onBlur: () => handleEditorBlur(),
+      onRegenerateAgentsMd: (filePath) => agentsMdWizardCtrl.openForPathOrFolder(filePath),
+    });
+  }
+  return textEditor;
 }
 
 function getPdfViewer(): PdfViewerController {
@@ -198,6 +227,33 @@ function getPdfViewer(): PdfViewerController {
   return pdfViewer;
 }
 
+async function getActiveAiSystemPromptWithAgents(): Promise<string> {
+  const userPrompt = currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim();
+  if (!backend.inTauri) {
+    return userPrompt;
+  }
+  try {
+    const active = activeTab();
+    const agents = await loadAgentsMdInstructions({
+      workspaceRoots,
+      rootDir,
+      activeFilePath: active?.path ?? null,
+      excludedPaths: excludedWorkspacePaths,
+      readFile: (path) => backend.readFileByPath(path),
+      readOpenTabContent: (path) => {
+        const norm = path.replace(/\\/g, "/");
+        const tab = tabs.find((t) => t.path && t.path.replace(/\\/g, "/") === norm);
+        if (!tab) return null;
+        return tab.id === activeTabId ? getActiveTabSerializedContent() : tab.content;
+      },
+    });
+    return combineSystemPrompts(agents.text, userPrompt);
+  } catch (err) {
+    logger.warn("ai", `Failed to load AGENTS.md: ${String(err)}`);
+    return userPrompt;
+  }
+}
+
 function getActiveTabSerializedContent(): string {
   const cur = activeTab();
   if (cur?.kind === "csv") {
@@ -205,6 +261,9 @@ function getActiveTabSerializedContent(): string {
   }
   if (cur?.kind === "latex") {
     return latexEditor ? latexEditor.serialize() : cur.content;
+  }
+  if (cur?.kind === "text") {
+    return textEditor ? textEditor.serialize() : cur.content;
   }
   if (cur?.kind === "image" || cur?.kind === "pdf") {
     return "";
@@ -398,6 +457,7 @@ const tabsManagerCtrl = createTabsManagerController({
   buildCopyPathAction,
   getCsvEditor,
   getLatexEditor,
+  getTextEditor,
   getPdfViewer,
   loadImagePreviewTab: (p) => loadImagePreviewTab(p),
   loadSettingsScope: (s) => loadSettingsScope(s),
@@ -407,12 +467,14 @@ const tabsManagerCtrl = createTabsManagerController({
   refreshPython: () => refreshPython(),
   getCsvEditorInstance: () => csvEditor,
   getLatexEditorInstance: () => latexEditor,
+  getTextEditorInstance: () => textEditor,
   getPdfViewerInstance: () => pdfViewer,
   tabsListEl,
   notebookEl,
   settingsViewEl,
   csvViewEl,
   latexViewEl,
+  textViewEl,
   imageViewEl,
   pdfViewEl,
   emptyWorkspaceEl,
@@ -425,6 +487,10 @@ const tabsManagerCtrl = createTabsManagerController({
   clearAutoSaveTimer: () => clearTimeout(autoSaveTimer),
   saveFile: () => saveFile(),
   updateCollapseToolbarButtons: () => updateCollapseToolbarButtons(),
+  onOpenTabInSplit: (tab) => {
+    const serialized = tab.id === activeTabId ? getActiveTabSerializedContent() : tab.content;
+    void secondaryPaneCtrl.openTab(tab, serialized);
+  },
 });
 const saveActiveTabSnapshot = tabsManagerCtrl.saveActiveTabSnapshot;
 const saveSessionState = tabsManagerCtrl.saveSessionState;
@@ -494,7 +560,8 @@ function handleEditorBlur() {
         (active.closest(".cm-editor") ||
           active.closest(".cell-card") ||
           active.closest("#csv-view") ||
-          active.closest("#latex-view"));
+          active.closest("#latex-view") ||
+          active.closest("#text-view"));
       if (!insideEditor) {
         void triggerAutoSave("onFocusChange");
       }
@@ -714,6 +781,9 @@ const fileExplorerCtrl = createFileExplorerController({
   fileTreeEl,
   sidebarRootNameEl,
   attachDialogLightDismiss,
+  onProjectOrFolderOpened: (info) => agentsMdWizardCtrl.maybePromptForFolderOrProject(info),
+  onOpenAgentsMdWizard: (p, name) => agentsMdWizardCtrl.openForPathOrFolder(p, name),
+  onOpenFileInSplit: (p) => secondaryPaneCtrl.openPath(p),
 });
 const toggleSidebar = fileExplorerCtrl.toggleSidebar;
 const highlightActiveFileInTree = fileExplorerCtrl.highlightActiveFileInTree;
@@ -731,6 +801,51 @@ const openProjectDialog = fileExplorerCtrl.openProjectDialog;
 const refreshFileTree = fileExplorerCtrl.refreshFileTree;
 const changeRootFolder = fileExplorerCtrl.changeRootFolder;
 const openFileByPath = fileExplorerCtrl.openFileByPath;
+
+const secondaryPaneCtrl = createSecondaryPaneController({
+  paneEl: $<HTMLElement>("secondary-pane"),
+  resizerEl: $<HTMLElement>("split-resizer"),
+  isImagePath,
+  isPdfPath,
+  fileIcon,
+  mimeForPath: (p) => mimeForPath(p),
+  onSaveFile: async (path, content) => {
+    await backend.writeFileByPath(path, content);
+    const matchingTab = tabs.find((t) => t.path === path);
+    if (matchingTab) {
+      matchingTab.content = content;
+      matchingTab.dirty = false;
+      if (matchingTab.id === activeTabId) {
+        dirty = false;
+        updateTitle();
+      }
+      renderTabsBar();
+    }
+  },
+  onOpenInPrimary: (path) => openFileByPath(path, { skipUnsupportedConfirm: true }),
+  onRegenerateAgentsMd: (path) => agentsMdWizardCtrl.openForPathOrFolder(path),
+  setStatus,
+});
+
+const agentsMdWizardCtrl = createAgentsMdWizardController({
+  dialog: document.getElementById("agents-md-wizard-dialog") as HTMLDialogElement,
+  form: document.getElementById("agents-wizard-form") as HTMLFormElement,
+  targetEl: document.getElementById("agents-wizard-target") as HTMLParagraphElement,
+  goalInput: document.getElementById("agents-wizard-goal") as HTMLTextAreaElement,
+  previewWrap: document.getElementById("agents-wizard-preview-wrap") as HTMLDivElement,
+  previewInput: document.getElementById("agents-wizard-preview") as HTMLTextAreaElement,
+  statusEl: document.getElementById("agents-wizard-status") as HTMLParagraphElement,
+  btnSkip: document.getElementById("btn-agents-wizard-skip") as HTMLButtonElement,
+  btnTemplate: document.getElementById("btn-agents-wizard-template") as HTMLButtonElement,
+  btnGenerate: document.getElementById("btn-agents-wizard-generate") as HTMLButtonElement,
+  btnSave: document.getElementById("btn-agents-wizard-save") as HTMLButtonElement,
+  getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
+  requireTauri,
+  refreshFileTree: () => refreshFileTree(),
+  openFileByPath: (p) => openFileByPath(p),
+  setStatus,
+  attachDialogLightDismiss,
+});
 
 // --- Parsing & serializing `# %%` cells ------------------------------------
 
@@ -773,7 +888,7 @@ const cellLifecycleCtrl = createCellLifecycleController({
   getRootDir: () => rootDir,
   getCurrentConfig: () => currentConfig,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   getDirty: () => dirty,
   setDirty: (val) => { dirty = val; },
   getAutoSaveTimer: () => autoSaveTimer,
@@ -1043,7 +1158,7 @@ async function saveFile(): Promise<boolean> {
     }
   }
   let serialized = getActiveTabSerializedContent();
-  if (cur.kind === "latex") {
+  if (cur.kind === "latex" || cur.kind === "text") {
     const shouldTrimTrailing = currentConfig ? currentConfig.trim_trailing_whitespace !== false : true;
     if (shouldTrimTrailing) {
       serialized = serialized.replace(/[ \t]+$/gm, "");
@@ -1063,6 +1178,8 @@ async function saveFile(): Promise<boolean> {
         csvEditor?.markSaved();
       } else if (cur.kind === "latex") {
         latexEditor?.markSaved(true);
+      } else if (cur.kind === "text") {
+        textEditor?.markSaved(true);
       } else {
         cur.savedOutputs = snapshotNotebookOutputs();
         void writeOutputsSidecarNow(path);
@@ -1111,20 +1228,32 @@ $("btn-add-to-workspace").addEventListener("click", (e) => {
 $("btn-change-folder").addEventListener("click", () => void changeRootFolder());
 $("btn-refresh-tree").addEventListener("click", () => void refreshFileTree());
 $("btn-new-tab").addEventListener("click", () => createNewTab());
+$("btn-split-right")?.addEventListener("click", () => {
+  if (secondaryPaneCtrl.isOpen()) {
+    secondaryPaneCtrl.close();
+    return;
+  }
+  const cur = activeTab();
+  if (cur && cur.kind !== "settings") {
+    void secondaryPaneCtrl.openTab(cur, getActiveTabSerializedContent());
+  } else {
+    setStatus("Open a file tab first to split right");
+  }
+});
 $("btn-empty-new-tab").addEventListener("click", () => createNewTab());
 $("btn-empty-open-file").addEventListener("click", () => void openFile());
 $("btn-run-all").addEventListener("click", wrap(runAllCells));
 $("btn-reset").addEventListener("click", wrap(() => resetSession(false)));
 function handleToggleCollapseAll() {
   const cur = activeTab();
-  if (cur && (cur.kind === "settings" || cur.kind === "csv" || cur.kind === "latex")) return;
+  if (cur && (cur.kind === "settings" || cur.kind === "csv" || cur.kind === "latex" || cur.kind === "text")) return;
   const allCollapsed = cells.length > 0 && cells.every((c) => c.collapseMode === "collapsed");
   setAllCellsCollapseMode(allCollapsed ? "expanded" : "collapsed");
 }
 
 function handleReportView() {
   const cur = activeTab();
-  if (cur && (cur.kind === "settings" || cur.kind === "csv" || cur.kind === "latex")) return;
+  if (cur && (cur.kind === "settings" || cur.kind === "csv" || cur.kind === "latex" || cur.kind === "text")) return;
   toggleReportView();
 }
 
@@ -1291,7 +1420,7 @@ window.addEventListener("keydown", (e) => {
   } else if (matchesKeybinding(e, getKeybinding("save_file")) && activeTab()?.kind === "settings") {
     e.preventDefault();
     void saveSettingsScope();
-  } else if (matchesKeybinding(e, getKeybinding("save_file")) && (activeTab()?.kind === "csv" || activeTab()?.kind === "latex")) {
+  } else if (matchesKeybinding(e, getKeybinding("save_file")) && (activeTab()?.kind === "csv" || activeTab()?.kind === "latex" || activeTab()?.kind === "text")) {
     e.preventDefault();
     void saveFile();
   } else if (!inCodeMirror) {
@@ -1375,6 +1504,7 @@ const globalFindBarCtrl = createGlobalFindBarController({
   getCells: () => cells,
   getActiveTab: activeTab,
   getLatexEditor: () => latexEditor,
+  getTextEditor: () => textEditor,
   applyCellKindUI,
   setCellCollapseMode,
   markDirty,
@@ -1473,10 +1603,11 @@ const aiChatPanelCtrl = createAiChatPanelController({
   getActiveConfig: () => currentConfig,
   getSessionRuntimeExports: () => sessionRuntimeExports,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   getActiveTabSerializedContent,
   getCsvEditor,
   getLatexEditor,
+  getTextEditor,
   loadDocumentIntoCells,
   createCellCard,
   renderTabsBar,
@@ -1609,7 +1740,7 @@ const voicePttCtrl = createVoicePttController({
   getSessionRuntimeExports: () => sessionRuntimeExports,
   getRootDir: () => rootDir,
   getActiveAiProvider: () => (currentConfig?.ai_provider || cfgAiProviderSelect.value || "gemini").toLowerCase(),
-  getActiveAiSystemPrompt: () => currentConfig?.ai_system_prompt || cfgAiSystemPromptInput.value.trim(),
+  getActiveAiSystemPrompt: () => getActiveAiSystemPromptWithAgents(),
   openSettingsTab,
   serializeDocument,
   createCellCard,

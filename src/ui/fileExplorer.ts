@@ -74,6 +74,14 @@ export interface FileExplorerDeps {
   fileTreeEl: HTMLDivElement;
   sidebarRootNameEl: HTMLSpanElement;
   attachDialogLightDismiss: (dialog: HTMLDialogElement) => void;
+  onProjectOrFolderOpened?: (info: {
+    kind: "folder" | "project";
+    folderPath: string;
+    displayName: string;
+    key: string;
+  }) => void | Promise<void>;
+  onOpenAgentsMdWizard?: (folderOrFilePath: string, displayName?: string) => void | Promise<void>;
+  onOpenFileInSplit?: (filePath: string) => void | Promise<void>;
 }
 
 export interface FileExplorerController {
@@ -665,6 +673,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         actions.push(
           { label: "New File…", run: () => promptNewFileIn(parentDir) },
           { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+          ...(deps.onOpenFileInSplit && deps.isSupportedFilePath(entry.path)
+            ? [
+                { separator: true },
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenFileInSplit?.(entry.path),
+                },
+              ]
+            : []),
           { separator: true },
           ...buildFileOpsMenuActions(entry.path, false, parentDir),
           { separator: true },
@@ -678,12 +695,30 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         actions.push(
           { label: "New File…", run: () => promptNewFileIn(parentDir) },
           { label: "New Folder…", run: () => promptNewFolderIn(parentDir) },
+          ...(deps.onOpenFileInSplit && deps.isSupportedFilePath(entry.path)
+            ? [
+                { separator: true },
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenFileInSplit?.(entry.path),
+                },
+              ]
+            : []),
           { separator: true },
           ...buildFileOpsMenuActions(entry.path, false, parentDir),
           { separator: true },
           { label: "Hide from Workspace", run: () => void excludePathFromWorkspace(entry.path) },
           { label: "Rename…", run: () => promptRenameEntry(entry) },
           { label: "Delete File", danger: true, run: () => confirmDeleteEntry(entry) },
+        );
+      }
+      if (/(?:^|[\\/])AGENTS\.md$/i.test(entry.path) && deps.onOpenAgentsMdWizard) {
+        actions.push(
+          { separator: true },
+          {
+            label: "✨ Przegeneruj AGENTS.md z AI…",
+            run: () => void deps.onOpenAgentsMdWizard?.(entry.path),
+          },
         );
       }
       actions.push(
@@ -768,6 +803,14 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
         },
         { label: "New File…", run: () => promptNewFileIn(root.path) },
         { label: "New Folder…", run: () => promptNewFolderIn(root.path) },
+        ...(deps.onOpenAgentsMdWizard
+          ? [
+              {
+                label: "✨ Wygeneruj / Przegeneruj AGENTS.md…",
+                run: () => void deps.onOpenAgentsMdWizard?.(root.path, getWorkspaceRootDisplayName(root)),
+              },
+            ]
+          : []),
         { separator: true },
         ...buildFileOpsMenuActions(root.path, true, root.path),
         { separator: true },
@@ -1089,6 +1132,12 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
     if (!cfg?.python_path) {
       await deps.autoSelectWorkspacePython(folderPath);
     }
+    await deps.onProjectOrFolderOpened?.({
+      kind: "folder",
+      folderPath,
+      displayName: pathBasename(folderPath),
+      key: folderPath,
+    });
   }
 
   async function addFoldersToWorkspace(): Promise<void> {
@@ -1128,6 +1177,12 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
       if (!cfg?.python_path) {
         await deps.autoSelectWorkspacePython(deps.getRootDir()!);
       }
+      await deps.onProjectOrFolderOpened?.({
+        kind: "folder",
+        folderPath: deps.getRootDir()!,
+        displayName: pathBasename(deps.getRootDir()!),
+        key: deps.getRootDir()!,
+      });
     }
   }
 
@@ -1359,6 +1414,15 @@ export function createFileExplorerController(deps: FileExplorerDeps): FileExplor
 
     deps.saveSessionState();
     deps.setStatus(`Opened project "${projectLabel}"`);
+    const primaryProjectFolder = project.roots.find((r) => r.kind === "folder")?.path;
+    if (primaryProjectFolder) {
+      await deps.onProjectOrFolderOpened?.({
+        kind: "project",
+        folderPath: primaryProjectFolder,
+        displayName: projectLabel,
+        key: projectPath,
+      });
+    }
   }
 
   async function openProjectDialog(): Promise<void> {
