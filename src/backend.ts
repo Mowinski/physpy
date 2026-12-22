@@ -861,3 +861,139 @@ export async function getLogLevel(): Promise<string> {
   }
   return invoke<string>("get_log_level");
 }
+
+export interface SnapshotInfo {
+  id: string;
+  short_id: string;
+  time: string;
+  note: string;
+  tags: string[];
+  paths: string[];
+  total_files?: number | null;
+  total_bytes?: number | null;
+}
+
+export interface CreateSnapshotResult {
+  snapshot_id: string;
+  short_id: string;
+  note: string;
+  files_new: number;
+  files_changed: number;
+  files_unmodified: number;
+  total_files_processed: number;
+  total_bytes_processed: number;
+}
+
+export interface RestoreSnapshotResult {
+  snapshot_id: string;
+  target: string;
+  files_restored: number;
+  total_bytes: number;
+}
+
+export async function createSnapshot(
+  projectId: string,
+  paths: string[],
+  note?: string,
+): Promise<CreateSnapshotResult> {
+  if (!inTauri) {
+    throw new Error("Snapshots require the desktop Tauri runtime.");
+  }
+  return invoke<CreateSnapshotResult>("create_snapshot", {
+    projectId,
+    paths,
+    note: note ?? null,
+  });
+}
+
+export async function listSnapshots(projectId: string): Promise<SnapshotInfo[]> {
+  if (!inTauri) {
+    return [];
+  }
+  return invoke<SnapshotInfo[]>("list_snapshots", { projectId });
+}
+
+export async function restoreSnapshot(
+  projectId: string,
+  snapshotId: string,
+  target?: string,
+  includePaths?: string[],
+): Promise<RestoreSnapshotResult> {
+  if (!inTauri) {
+    throw new Error("Snapshots require the desktop Tauri runtime.");
+  }
+  return invoke<RestoreSnapshotResult>("restore_snapshot", {
+    projectId,
+    snapshotId,
+    target: target ?? null,
+    includePaths: includePaths ?? null,
+  });
+}
+
+export async function deleteSnapshot(
+  projectId: string,
+  snapshotId: string,
+): Promise<void> {
+  if (!inTauri) {
+    throw new Error("Snapshots require the desktop Tauri runtime.");
+  }
+  await invoke<void>("delete_snapshot", { projectId, snapshotId });
+}
+
+export interface SnapshotRootInput {
+  name: string;
+  kind: "folder" | "file";
+  original_path: string;
+}
+
+export interface ExportedArchiveResult {
+  archive_path: string;
+  size_bytes: number;
+  roots_count: number;
+}
+
+export interface ImportedProjectResult {
+  project_file_path: string;
+  target_dir: string;
+  project_name: string;
+  roots_count: number;
+}
+
+export async function exportSnapshotArchive(params: {
+  projectId: string;
+  snapshotId: string;
+  projectName: string;
+  roots: SnapshotRootInput[];
+  tabs: string[];
+  activeTabPath?: string | null;
+}): Promise<ExportedArchiveResult> {
+  if (!inTauri) {
+    throw new Error("Snapshots require the desktop Tauri runtime.");
+  }
+  return invoke<ExportedArchiveResult>("export_snapshot_archive", {
+    projectId: params.projectId,
+    snapshotId: params.snapshotId,
+    projectName: params.projectName,
+    roots: params.roots,
+    tabs: params.tabs,
+    activeTabPath: params.activeTabPath ?? null,
+  });
+}
+
+export async function removeTempSnapshotArchive(archivePath: string): Promise<void> {
+  if (!inTauri) return;
+  await invoke<void>("remove_temp_snapshot_archive", { archivePath });
+}
+
+export async function importSnapshotArchive(
+  archiveBytes: Uint8Array,
+  targetDir: string,
+): Promise<ImportedProjectResult> {
+  if (!inTauri) {
+    throw new Error("Project import requires the desktop Tauri runtime.");
+  }
+  return invoke<ImportedProjectResult>("import_snapshot_archive", {
+    archiveBytes: Array.from(archiveBytes),
+    targetDir,
+  });
+}

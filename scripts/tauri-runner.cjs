@@ -2,9 +2,12 @@ const { spawnSync } = require("child_process");
 const path = require("path");
 const { installToApplications } = require("./install-mac.cjs");
 const { ensureUvBinary, parseTargetFromArgs } = require("./fetch-uv.cjs");
+const { ensureResticBinary } = require("./fetch-restic.cjs");
 
 const args = process.argv.slice(2);
-ensureUvBinary(parseTargetFromArgs(args));
+const target = parseTargetFromArgs(args);
+ensureUvBinary(target);
+ensureResticBinary(target);
 const cliPath = path.resolve(__dirname, "../node_modules/@tauri-apps/cli/tauri.js");
 
 const res = spawnSync(process.execPath, [cliPath, ...args], {

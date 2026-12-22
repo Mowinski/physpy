@@ -104,6 +104,9 @@ jobs:
       - name: Fetch uv sidecar binary
         run: node scripts/fetch-uv.cjs
 
+      - name: Fetch restic sidecar binary
+        run: node scripts/fetch-restic.cjs
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 

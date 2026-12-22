@@ -11,6 +11,7 @@ mod fs_commands;
 mod latex_builder;
 mod logger;
 mod python_worker;
+mod snapshots;
 mod venv_manager;
 mod window_menu;
 
@@ -25,6 +26,10 @@ pub use python_worker::{
     CellOutput, CompletionItemDto, DebugEvent, PlotAxesMeta, PlotMeta, PlotReplResult,
     PlotSeriesMeta, RunOutput, SignatureHelpDto, SignatureParamDto, TableColumn, TableOutput,
     TableRow,
+};
+pub use snapshots::{
+    CreateSnapshotResult, ExportedArchiveResult, ImportedProjectResult, RestoreSnapshotResult,
+    SnapshotInfo, SnapshotRootInput,
 };
 pub use venv_manager::{
     InstallResult, ManagedPythonProgress, ManagedPythonStatus, PythonInterpreterInfo,
@@ -115,7 +120,14 @@ pub fn run() {
             latex_builder::synctex_forward_search,
             logger::log_message,
             logger::get_log_file_path,
-            logger::get_log_level
+            logger::get_log_level,
+            snapshots::create_snapshot,
+            snapshots::list_snapshots,
+            snapshots::restore_snapshot,
+            snapshots::delete_snapshot,
+            snapshots::export_snapshot_archive,
+            snapshots::remove_temp_snapshot_archive,
+            snapshots::import_snapshot_archive
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

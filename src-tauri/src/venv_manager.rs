@@ -316,6 +316,7 @@ pub(crate) async fn set_file_interpreter(
 const MANAGED_PYTHON_VERSION: &str = "3.12";
 pub(crate) const MANAGED_BASE_PACKAGES: &[&str] = &[
     "numpy>=2.2.6",
+    "scipy>=1.15.0",
     "matplotlib>=3.10.9",
     "pint>=0.24.4",
     "sympy>=1.13.0",
@@ -604,7 +605,7 @@ pub(crate) async fn setup_managed_python(
         emit_managed_progress(
             &app,
             "packages",
-            "Installing scientific packages (numpy, matplotlib, pint, sympy, lark, black)…",
+            "Installing scientific packages (numpy, scipy, matplotlib, pint, sympy, lark, black)…",
             75,
             false,
             None,

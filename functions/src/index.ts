@@ -1894,3 +1894,274 @@ export const adminUpdateRemoteConfig = onRequest(
     }
   },
 );
+
+// --- Cloud Project Snapshots (Pro) -----------------------------------------
+
+const MAX_CLOUD_SNAPSHOT_BYTES = 25 * 1024 * 1024; // 25 MiB
+const MAX_PRO_CLOUD_SNAPSHOTS = 100;
+
+interface ProjectSnapshotDoc {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  projectName: string;
+  snapshotId: string;
+  note: string;
+  rootsCount: number;
+  sizeBytes: number;
+  storagePath: string;
+  snapshotTime: string;
+  createdAt: Timestamp;
+}
+
+async function requireProSnapshotUser(
+  req: Request,
+  res: Response,
+  allowedMethod: "GET" | "POST" | "DELETE",
+): Promise<{ uid: string; profile: UserProfile } | null> {
+  setCorsHeaders(res);
+  if (req.method === "OPTIONS") {
+    res.status(204).send("");
+    return null;
+  }
+  if (req.method !== allowedMethod) {
+    res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
+    return null;
+  }
+
+  const decoded = await verifyRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: "UNAUTHORIZED", message: "Sign in to PhysPy Cloud first." });
+    return null;
+  }
+
+  const profile = await ensureUserProfile(decoded.uid, decoded.email);
+  if (rejectIfDisabled(profile, res)) return null;
+
+  if (profile.plan !== "pro") {
+    res.status(403).json({
+      error: "PRO_REQUIRED",
+      message: "Cloud project snapshots and cross-device project import require a Pro plan.",
+      plan: profile.plan,
+    });
+    return null;
+  }
+
+  return { uid: decoded.uid, profile };
+}
+
+function getQueryString(req: Request, key: string, maxLen = 200): string {
+  const raw = req.query[key];
+  return typeof raw === "string" ? raw.trim().slice(0, maxLen) : "";
+}
+
+/**
+ * POST /uploadProjectSnapshot?projectId=...&projectName=...&snapshotId=...&note=...&rootsCount=...&snapshotTime=...
+ * Body: raw .tar.gz archive (application/octet-stream)
+ */
+export const uploadProjectSnapshot = onRequest(
+  { region: REGION, invoker: "public", cors: false, maxInstances: 10 },
+  async (req, res) => {
+    const auth = await requireProSnapshotUser(req, res, "POST");
+    if (!auth) return;
+
+    const projectId = getQueryString(req, "projectId", 128);
+    const projectName = getQueryString(req, "projectName", 160) || "Project";
+    const snapshotId = getQueryString(req, "snapshotId", 128);
+    const note = getQueryString(req, "note", 300);
+    const snapshotTime = getQueryString(req, "snapshotTime", 64) || new Date().toISOString();
+    const rootsCountRaw = Number.parseInt(getQueryString(req, "rootsCount", 16), 10);
+    const rootsCount = Number.isFinite(rootsCountRaw) && rootsCountRaw > 0 ? rootsCountRaw : 1;
+
+    if (!projectId || !snapshotId) {
+      res.status(400).json({
+        error: "INVALID_PARAMS",
+        message: "Both projectId and snapshotId query parameters are required.",
+      });
+      return;
+    }
+
+    const archiveBuf = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.isBuffer(req.rawBody)
+        ? req.rawBody
+        : Buffer.alloc(0);
+
+    if (archiveBuf.byteLength === 0) {
+      res.status(400).json({ error: "EMPTY_ARCHIVE", message: "Snapshot archive body is empty." });
+      return;
+    }
+    if (archiveBuf.byteLength > MAX_CLOUD_SNAPSHOT_BYTES) {
+      res.status(413).json({
+        error: "ARCHIVE_TOO_LARGE",
+        message: `Snapshot archive exceeds ${Math.round(MAX_CLOUD_SNAPSHOT_BYTES / (1024 * 1024))} MiB limit.`,
+      });
+      return;
+    }
+
+    const db = getFirestore();
+    const existingSnap = await db
+      .collection("projectSnapshots")
+      .where("ownerId", "==", auth.uid)
+      .count()
+      .get();
+    const currentCount = existingSnap.data().count;
+    if (currentCount >= MAX_PRO_CLOUD_SNAPSHOTS) {
+      res.status(403).json({
+        error: "QUOTA_EXCEEDED",
+        message: `Cloud snapshot limit reached (${currentCount}/${MAX_PRO_CLOUD_SNAPSHOTS}). Delete older cloud snapshots first.`,
+      });
+      return;
+    }
+
+    const docId = generateReportId();
+    const storagePath = `projectSnapshots/${auth.uid}/${docId}.tar.gz`;
+    const bucket = getStorage().bucket();
+    await bucket.file(storagePath).save(archiveBuf, {
+      resumable: false,
+      contentType: "application/gzip",
+      metadata: {
+        metadata: {
+          ownerId: auth.uid,
+          projectId,
+          snapshotId,
+        },
+      },
+    });
+
+    await db.collection("projectSnapshots").doc(docId).set({
+      id: docId,
+      ownerId: auth.uid,
+      projectId,
+      projectName,
+      snapshotId,
+      note,
+      rootsCount,
+      sizeBytes: archiveBuf.byteLength,
+      storagePath,
+      snapshotTime,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    res.status(200).json({
+      id: docId,
+      projectId,
+      projectName,
+      snapshotId,
+      note,
+      rootsCount,
+      sizeBytes: archiveBuf.byteLength,
+      snapshotTime,
+    });
+  },
+);
+
+/**
+ * GET /listProjectSnapshots
+ */
+export const listProjectSnapshots = onRequest(
+  { region: REGION, invoker: "public", cors: false, maxInstances: 10 },
+  async (req, res) => {
+    const auth = await requireProSnapshotUser(req, res, "GET");
+    if (!auth) return;
+
+    const db = getFirestore();
+    const snap = await db
+      .collection("projectSnapshots")
+      .where("ownerId", "==", auth.uid)
+      .get();
+
+    const items = snap.docs
+      .map((d) => {
+        const data = d.data() as ProjectSnapshotDoc;
+        const createdAtMs = data.createdAt?.toMillis?.() ?? 0;
+        return {
+          id: data.id || d.id,
+          projectId: data.projectId,
+          projectName: data.projectName,
+          snapshotId: data.snapshotId,
+          note: data.note ?? "",
+          rootsCount: data.rootsCount ?? 1,
+          sizeBytes: data.sizeBytes ?? 0,
+          snapshotTime: data.snapshotTime ?? "",
+          createdAt: createdAtMs ? new Date(createdAtMs).toISOString() : data.snapshotTime ?? "",
+          _sortMs: createdAtMs,
+        };
+      })
+      .sort((a, b) => b._sortMs - a._sortMs)
+      .map(({ _sortMs: _, ...rest }) => rest);
+
+    res.status(200).json({ snapshots: items });
+  },
+);
+
+/**
+ * GET /downloadProjectSnapshot?id=<cloudSnapshotId>
+ */
+export const downloadProjectSnapshot = onRequest(
+  { region: REGION, invoker: "public", cors: false, maxInstances: 10 },
+  async (req, res) => {
+    const auth = await requireProSnapshotUser(req, res, "GET");
+    if (!auth) return;
+
+    const id = getQueryString(req, "id", 64);
+    if (!id || !/^[A-Za-z0-9_-]{6,32}$/.test(id)) {
+      res.status(400).json({ error: "INVALID_SNAPSHOT_ID" });
+      return;
+    }
+
+    const db = getFirestore();
+    const docSnap = await db.collection("projectSnapshots").doc(id).get();
+    if (!docSnap.exists) {
+      res.status(404).json({ error: "SNAPSHOT_NOT_FOUND" });
+      return;
+    }
+    const doc = docSnap.data() as ProjectSnapshotDoc;
+    if (doc.ownerId !== auth.uid) {
+      res.status(403).json({ error: "FORBIDDEN" });
+      return;
+    }
+
+    const bucket = getStorage().bucket();
+    const [contents] = await bucket.file(doc.storagePath).download();
+    res.setHeader("Content-Type", "application/gzip");
+    res.setHeader("Content-Disposition", `attachment; filename="${id}.tar.gz"`);
+    res.status(200).send(contents);
+  },
+);
+
+/**
+ * DELETE /deleteProjectSnapshot?id=<cloudSnapshotId>
+ */
+export const deleteProjectSnapshot = onRequest(
+  { region: REGION, invoker: "public", cors: false, maxInstances: 10 },
+  async (req, res) => {
+    const auth = await requireProSnapshotUser(req, res, "DELETE");
+    if (!auth) return;
+
+    const id = getQueryString(req, "id", 64);
+    if (!id || !/^[A-Za-z0-9_-]{6,32}$/.test(id)) {
+      res.status(400).json({ error: "INVALID_SNAPSHOT_ID" });
+      return;
+    }
+
+    const db = getFirestore();
+    const ref = db.collection("projectSnapshots").doc(id);
+    const docSnap = await ref.get();
+    if (!docSnap.exists) {
+      res.status(404).json({ error: "SNAPSHOT_NOT_FOUND" });
+      return;
+    }
+    const doc = docSnap.data() as ProjectSnapshotDoc;
+    if (doc.ownerId !== auth.uid) {
+      res.status(403).json({ error: "FORBIDDEN" });
+      return;
+    }
+
+    const bucket = getStorage().bucket();
+    await bucket.file(doc.storagePath).delete({ ignoreNotFound: true });
+    await ref.delete();
+
+    res.status(200).json({ deleted: true, id });
+  },
+);

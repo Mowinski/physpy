@@ -56,6 +56,7 @@ import { createAiChatPanelController, type AiChatPanelController } from "./ui/ai
 import { createVariablesDrawerController } from "./ui/variablesDrawer";
 import { createGlobalFindBarController } from "./ui/globalFindBar";
 import { createVoicePttController } from "./ui/voicePttController";
+import { createSnapshotsModalController } from "./ui/snapshotsModal";
 import { CONSTANTS_STORAGE_KEY, createSettingsTabController } from "./ui/settingsTab";
 import { createFileExplorerController } from "./ui/fileExplorer";
 import { createRefactorAndOutlineController } from "./ui/refactorAndOutline";
@@ -1143,6 +1144,7 @@ $("btn-drawer-constants-settings")?.addEventListener("click", () => {
 $("btn-close-variables").addEventListener("click", wrap(closeDrawer));
 $("btn-interpreter").addEventListener("click", wrap(openPythonDialog));
 $("btn-python").addEventListener("click", wrap(togglePython));
+$("btn-snapshots")?.addEventListener("click", () => void snapshotsModalCtrl.openSnapshotsModal());
 $("btn-ai-chat").addEventListener("click", wrap(() => toggleAiChatPane()));
 
 backend.onMenuOpenSettings(() => {
@@ -1623,6 +1625,44 @@ const voicePttCtrl = createVoicePttController({
 const getVoiceSttModeSummary = voicePttCtrl.getVoiceSttModeSummary;
 const transcribePromptDictation = voicePttCtrl.transcribePromptDictation;
 const startVoicePushToTalk = voicePttCtrl.startVoicePushToTalk;
+
+const snapshotsModalCtrl = createSnapshotsModalController({
+  getWorkspaceRoots: () => workspaceRoots,
+  getActiveProjectPath: () => activeProjectPath,
+  getOpenTabPaths: () =>
+    tabs
+      .map((t) => t.path)
+      .filter((p): p is string => typeof p === "string" && p.trim().length > 0),
+  getActiveTabPath: () => currentPath,
+  setStatus,
+  openProjectFile,
+  openCloudSettings: () => openSettingsTab("global"),
+  onAfterRestore: async () => {
+    await refreshFileTree();
+    const curId = activeTabId;
+    for (const tab of tabs) {
+      if (!tab.path || tab.kind === "settings" || tab.kind === "image" || tab.kind === "pdf") {
+        continue;
+      }
+      try {
+        const refreshed = await backend.readFileByPath(tab.path);
+        tab.content = refreshed;
+        tab.dirty = false;
+        if (tab.path === currentPath) {
+          dirty = false;
+        }
+      } catch {
+        // File might not exist or be unreadable after restore
+      }
+    }
+    renderTabsBar();
+    const cur = tabs.find((t) => t.id === curId);
+    if (cur) {
+      updateActiveTabId(0);
+      switchToTab(cur.id);
+    }
+  },
+});
 
 window.addEventListener("beforeunload", () => {
   pdfViewer?.saveCurrentPosition();

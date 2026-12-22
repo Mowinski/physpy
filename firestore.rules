@@ -13,5 +13,11 @@ service cloud.firestore {
       allow read: if request.auth != null && (resource.data.ownerId == request.auth.uid || request.auth.token.admin == true);
       allow write: if false;
     }
+
+    // Cloud project snapshots (Pro): readable only by the owner or an admin, writable only via Cloud Functions (Admin SDK).
+    match /projectSnapshots/{snapshotDocId} {
+      allow read: if request.auth != null && (resource.data.ownerId == request.auth.uid || request.auth.token.admin == true);
+      allow write: if false;
+    }
   }
 }

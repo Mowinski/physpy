@@ -25,6 +25,7 @@
         </button>
         <button id="btn-python" type="button" data-kb-title-action="toggle_python_preview" data-kb-title-prefix="Toggle generated Python preview" title="Toggle generated Python preview (Cmd+P)">Code<kbd data-kb="toggle_python_preview">⌘P</kbd></button>
         <button id="btn-voice-ptt" type="button" class="voice-ptt-btn" data-kb-title-action="voice_ptt" data-kb-title-prefix="Push-to-Talk: Hold button or shortcut to dictate (max 60s)" title="Push-to-Talk: Hold button or Alt+Space to dictate (max 60s)" aria-pressed="false">🎙️ Hold to Speak<kbd data-kb="voice_ptt">⌥Space</kbd></button>
+        <button id="btn-snapshots" type="button" title="Project Snapshots (multi-folder save points)">📸 Snapshots</button>
         <button id="btn-ai-chat" type="button" data-kb-title-action="toggle_ai_chat" data-kb-title-prefix="Toggle AI Chat sidebar" title="Toggle AI Chat sidebar (Shift+Cmd+K)" aria-expanded="false">✨ AI Chat<kbd data-kb="toggle_ai_chat">⇧⌘K</kbd></button>
       </div>
       <div id="main">
@@ -309,7 +310,7 @@
                     </select>
                   </div>
 
-                  <div id="cfg-ai-cloud-panel" class="cfg-cloud-panel" hidden>
+                  <div id="cfg-ai-cloud-panel" class="cfg-cloud-panel">
                     <div id="cfg-cloud-signed-out">
                       <div class="settings-field">
                         <label for="cfg-cloud-email">PhysPy Cloud Email</label>
@@ -324,6 +325,7 @@
                         <button id="btn-cfg-cloud-signin" type="button" class="primary">Sign In</button>
                         <button id="btn-cfg-cloud-signup" type="button">Create Account</button>
                       </div>
+                      <span class="settings-hint">Sign in to PhysPy Cloud for Cloud AI, HTML Reports, and Cloud Snapshots (Pro).</span>
                     </div>
 
                     <div id="cfg-cloud-signed-in" hidden>
@@ -331,7 +333,7 @@
                         <span id="cfg-cloud-user-info" class="cloud-quota-text">Signed in</span>
                         <button id="btn-cfg-cloud-signout" type="button" class="export-link-btn">Sign Out</button>
                       </div>
-                      <span class="settings-hint">Model is managed automatically by PhysPy Cloud based on your plan.</span>
+                      <span class="settings-hint">Used for PhysPy Cloud AI, HTML Reports, and Cloud Snapshots (Pro).</span>
                     </div>
                   </div>
 
@@ -1032,6 +1034,53 @@
           <button type="submit" id="btn-confirm-ok" value="confirm" class="primary">OK</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="snapshots-dialog" closedby="any" class="export-html-modal" aria-labelledby="snapshots-dialog-title" style="max-width: 600px;">
+      <div class="snapshots-modal-wrap">
+        <div class="snapshots-modal-header">
+          <div class="snapshots-modal-title-group">
+            <h2 id="snapshots-dialog-title">📸 Project Snapshots</h2>
+            <span id="snapshots-project-label" class="snapshots-project-badge">Workspace</span>
+          </div>
+          <button type="button" id="btn-close-snapshots-x" class="sidebar-icon-btn" aria-label="Close">✕</button>
+        </div>
+        <p class="dialog-hint">
+          Save atomic, deduplicated restore points across all folders and files in your project without modifying working directories or <code>.git</code>.
+        </p>
+        <div class="snapshots-tabs" role="tablist">
+          <button type="button" id="tab-snapshots-local" class="snapshots-tab active" role="tab" aria-selected="true">💾 Local Snapshots</button>
+          <button type="button" id="tab-snapshots-cloud" class="snapshots-tab" role="tab" aria-selected="false">☁️ Cloud Projects (Pro)</button>
+        </div>
+        <div id="snapshots-progress-wrap" class="snapshots-progress-wrap" hidden>
+          <div class="snapshots-progress-header">
+            <span id="snapshots-progress-label">Working…</span>
+            <span id="snapshots-progress-pct"></span>
+          </div>
+          <progress id="snapshots-progress-bar" max="100" value="0"></progress>
+        </div>
+        <p id="snapshots-status" class="snapshots-status" hidden></p>
+        <div id="snapshots-pane-local" class="snapshots-pane">
+          <div class="snapshots-create-row">
+            <input
+              id="snapshot-note-input"
+              type="text"
+              placeholder="Snapshot description (e.g. Before submitting to supervisor)…"
+              autocomplete="off"
+            />
+            <button type="button" id="btn-create-snapshot" class="primary">Save Snapshot</button>
+          </div>
+          <p id="snapshots-paths-summary" class="snapshots-paths-summary"></p>
+          <div id="snapshots-list" class="snapshots-list" role="list" aria-label="Saved snapshots"></div>
+        </div>
+        <div id="snapshots-pane-cloud" class="snapshots-pane" hidden>
+          <div id="snapshots-cloud-account-bar" class="snapshots-cloud-account-bar"></div>
+          <div id="snapshots-cloud-list" class="snapshots-list" role="list" aria-label="Cloud project snapshots"></div>
+        </div>
+        <div class="dialog-footer">
+          <button type="button" id="btn-close-snapshots">Close</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="plot-lightbox-dialog" class="plot-lightbox-modal">
