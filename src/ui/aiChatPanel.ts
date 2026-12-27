@@ -23,6 +23,7 @@ import {
 import type { CsvEditorController } from "../csvEditor";
 import { callCloudAiChat } from "../firebaseCloud";
 import type { LatexEditorController } from "../latexEditor";
+import type { TextEditorController } from "../textEditor";
 import { renderMarkdownWithLatex } from "../markdownLatex";
 import { toRelativePath } from "../pathUtils";
 import type { CellCollapseMode, CellState, NotebookOutputsFile, ParsedCell, TabDoc } from "../types";
@@ -46,10 +47,11 @@ export interface AiChatPanelDeps {
   getActiveConfig: () => backend.AppConfig | null;
   getSessionRuntimeExports: () => Record<string, string>;
   getActiveAiProvider: () => string;
-  getActiveAiSystemPrompt: () => string;
+  getActiveAiSystemPrompt: () => string | Promise<string>;
   getActiveTabSerializedContent: () => string;
   getCsvEditor: () => CsvEditorController;
   getLatexEditor: () => LatexEditorController;
+  getTextEditor?: () => TextEditorController;
   loadDocumentIntoCells: (
     src: string,
     collapsedModes?: CellCollapseMode[],
@@ -393,6 +395,11 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
           });
         } else if (openTab.kind === "latex") {
           deps.getLatexEditor().load(newContent, {
+            path: openTab.path,
+            dirty: !openTab.path,
+          });
+        } else if (openTab.kind === "text" && deps.getTextEditor) {
+          deps.getTextEditor().load(newContent, {
             path: openTab.path,
             dirty: !openTab.path,
           });
@@ -1454,6 +1461,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
         : {};
 
       const activeProvider = deps.getActiveAiProvider();
+      const extraSystemPrompt = await deps.getActiveAiSystemPrompt();
       const res =
         activeProvider === "physpy_cloud"
           ? await callCloudAiChat({
@@ -1461,7 +1469,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
               notebookSource: "",
               exports: exportsPayload,
               contextFiles,
-              extraSystemPrompt: deps.getActiveAiSystemPrompt(),
+              extraSystemPrompt,
             })
           : await backend.aiChat({
               messages: session.messages.map((m) => ({ role: m.role, content: m.content })),
@@ -1469,6 +1477,7 @@ export function createAiChatPanelController(deps: AiChatPanelDeps): AiChatPanelC
               exports: exportsPayload,
               contextFiles,
               workspaceDir: deps.getRootDir(),
+              extraSystemPrompt,
             });
 
       session.updatedAt = Date.now();

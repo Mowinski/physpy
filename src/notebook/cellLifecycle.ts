@@ -49,7 +49,7 @@ export interface CellLifecycleDeps {
   getRootDir: () => string | null;
   getCurrentConfig: () => backend.AppConfig | null;
   getActiveAiProvider: () => string;
-  getActiveAiSystemPrompt: () => string;
+  getActiveAiSystemPrompt: () => string | Promise<string>;
   getDirty: () => boolean;
   setDirty: (val: boolean) => void;
   getAutoSaveTimer: () => number | undefined;
@@ -334,7 +334,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
   function persistCollapsedStateForActiveTab() {
     const cur = deps.getActiveTab();
-    if (cur && cur.kind !== "settings" && cur.kind !== "csv" && cur.kind !== "latex") {
+    if (cur && cur.kind !== "settings" && cur.kind !== "csv" && cur.kind !== "latex" && cur.kind !== "text") {
       cur.collapsedCells = deps.getCells().map((c) => c.collapseMode);
     }
     if (!deps.getCurrentPath()) return;
@@ -1433,6 +1433,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
 
       try {
         const activeProvider = deps.getActiveAiProvider();
+        const extraSystemPrompt = await deps.getActiveAiSystemPrompt();
         const res =
           activeProvider === "physpy_cloud"
             ? await callCloudAiAssist({
@@ -1440,7 +1441,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
                 cellSource: state.view.state.doc.toString(),
                 contextBefore,
                 exports: exportsCtx,
-                extraSystemPrompt: deps.getActiveAiSystemPrompt(),
+                extraSystemPrompt,
               })
             : await backend.aiAssist({
                 prompt: promptText,
@@ -1448,6 +1449,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
                 contextBefore,
                 exports: exportsCtx,
                 workspaceDir: deps.getRootDir(),
+                extraSystemPrompt,
               });
         proposedAiCode = sanitizePhyspySubscripts(res.code);
         aiPromptInput.value = "";
@@ -1506,7 +1508,7 @@ export function createCellLifecycleController(deps: CellLifecycleDeps): CellLife
         const res = await requestCloudProofread({
           text: originalText,
           format: "markdown",
-          extraSystemPrompt: deps.getActiveAiSystemPrompt(),
+          extraSystemPrompt: await deps.getActiveAiSystemPrompt(),
         });
         pendingProofread = { from, to, text: res.code };
         proofreadStatusBar.hidden = true;

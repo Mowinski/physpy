@@ -153,7 +153,7 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
 
   function openExportHtmlDialog() {
     const tab = deps.getActiveTab();
-    if (!tab || tab.kind === "settings" || tab.kind === "csv" || tab.kind === "latex") {
+    if (!tab || tab.kind === "settings" || tab.kind === "csv" || tab.kind === "latex" || tab.kind === "text") {
       deps.setStatus("Static HTML export is available for Python notebooks.");
       return;
     }

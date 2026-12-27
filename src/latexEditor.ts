@@ -323,7 +323,7 @@ export interface LatexEditorOptions {
   setStatus: (msg: string) => void;
   onOpenTexLocation?: (texFile: string, line: number, column?: number) => void | Promise<void>;
   openContextMenu?: (x: number, y: number, items: MenuAction[]) => void;
-  getExtraSystemPrompt?: () => string;
+  getExtraSystemPrompt?: () => string | Promise<string>;
 }
 
 const setSynctexHighlightLine = StateEffect.define<number | null>();
@@ -1703,7 +1703,7 @@ export class LatexEditorController {
       const res = await requestCloudProofread({
         text: originalText,
         format: "latex",
-        extraSystemPrompt: this.opts.getExtraSystemPrompt?.(),
+        extraSystemPrompt: await this.opts.getExtraSystemPrompt?.(),
       });
       this.pendingProofread = { from, to, text: res.code };
       this.proofreadStatusBar.hidden = true;

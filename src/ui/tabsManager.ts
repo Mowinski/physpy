@@ -1,6 +1,7 @@
 import * as backend from "../backend";
 import type { CsvEditorController } from "../csvEditor";
 import type { LatexEditorController } from "../latexEditor";
+import type { TextEditorController } from "../textEditor";
 import type { PdfViewerController } from "../pdfViewer";
 import type { CellCollapseMode, CellState, MenuAction, NotebookOutputsFile, TabDoc, TabKind } from "../types";
 import type { WorkspaceRoot } from "../workspaceRoots";
@@ -47,6 +48,7 @@ export interface TabsManagerDeps {
   buildCopyPathAction: (targetPath: string | null | undefined) => MenuAction;
   getCsvEditor: () => CsvEditorController;
   getLatexEditor: () => LatexEditorController;
+  getTextEditor?: () => TextEditorController;
   getPdfViewer: () => PdfViewerController;
   loadImagePreviewTab: (filePath: string | null) => Promise<void>;
   loadSettingsScope: (scope: "global" | "workspace") => Promise<void>;
@@ -56,12 +58,14 @@ export interface TabsManagerDeps {
   refreshPython: () => Promise<void>;
   getCsvEditorInstance: () => CsvEditorController | null;
   getLatexEditorInstance: () => LatexEditorController | null;
+  getTextEditorInstance?: () => TextEditorController | null;
   getPdfViewerInstance: () => PdfViewerController | null;
   tabsListEl: HTMLDivElement;
   notebookEl: HTMLElement;
   settingsViewEl: HTMLDivElement;
   csvViewEl: HTMLDivElement;
   latexViewEl: HTMLDivElement;
+  textViewEl?: HTMLDivElement;
   imageViewEl: HTMLDivElement;
   pdfViewEl: HTMLDivElement;
   emptyWorkspaceEl: HTMLDivElement;
@@ -74,6 +78,7 @@ export interface TabsManagerDeps {
   clearAutoSaveTimer: () => void;
   saveFile: () => Promise<boolean>;
   updateCollapseToolbarButtons: () => void;
+  onOpenTabInSplit?: (tab: TabDoc) => void | Promise<void>;
 }
 
 export interface TabsManagerController {
@@ -95,6 +100,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     settingsViewEl,
     csvViewEl,
     latexViewEl,
+    textViewEl,
     imageViewEl,
     pdfViewEl,
     emptyWorkspaceEl,
@@ -303,6 +309,9 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       if (cur.kind === "latex" && deps.getLatexEditorInstance() && !latexViewEl.hidden) {
         cur.latexViewState = deps.getLatexEditorInstance()!.getViewState();
       }
+      if (cur.kind === "text" && deps.getTextEditorInstance?.() && !textViewEl?.hidden) {
+        cur.textViewState = deps.getTextEditorInstance()!.getViewState();
+      }
       if (cur.kind === "csv" && deps.getCsvEditorInstance()) {
         const csvInst = deps.getCsvEditorInstance()!;
         const s = csvInst.getState();
@@ -411,6 +420,15 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
         hideTabTooltip();
         const idx = deps.getTabs().indexOf(tab);
         deps.openContextMenu(e.clientX, e.clientY, [
+          ...(deps.onOpenTabInSplit && tab.kind !== "settings"
+            ? [
+                {
+                  label: "Open to the Right (Split)",
+                  run: () => void deps.onOpenTabInSplit?.(tab),
+                },
+                { separator: true },
+              ]
+            : []),
           { label: "Close", shortcut: formatKeybindingBadge(getKeybinding("close_tab")), run: () => closeTab(tab.id) },
           {
             label: "Close Others",
@@ -450,8 +468,8 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       id: deps.allocTabId(),
       kind,
       path: opts?.path ?? null,
-      untitledName: `untitled-${untitledCounter++}.${kind === "latex" ? "tex" : kind === "csv" ? "csv" : "ppy"}`,
-      content: opts?.content ?? (kind === "csv" || kind === "latex" ? "" : "# %% Cell 1\n"),
+      untitledName: `untitled-${untitledCounter++}.${kind === "latex" ? "tex" : kind === "csv" ? "csv" : kind === "text" ? "md" : "ppy"}`,
+      content: opts?.content ?? (kind === "csv" || kind === "latex" || kind === "text" ? "" : "# %% Cell 1\n"),
       dirty: opts?.dirty ?? false,
     };
     deps.getTabs().push(tab);
@@ -498,6 +516,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       notebookEl.hidden = true;
       csvViewEl.hidden = true;
       latexViewEl.hidden = true;
+      if (textViewEl) if (textViewEl) textViewEl.hidden = true;
       imageViewEl.hidden = true;
       pdfViewEl.hidden = true;
       settingsViewEl.hidden = false;
@@ -510,6 +529,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       settingsViewEl.hidden = true;
       notebookEl.hidden = true;
       latexViewEl.hidden = true;
+      if (textViewEl) if (textViewEl) textViewEl.hidden = true;
       imageViewEl.hidden = true;
       pdfViewEl.hidden = true;
       csvViewEl.hidden = false;
@@ -533,6 +553,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       settingsViewEl.hidden = true;
       notebookEl.hidden = true;
       csvViewEl.hidden = true;
+      if (textViewEl) textViewEl.hidden = true;
       imageViewEl.hidden = true;
       pdfViewEl.hidden = true;
       latexViewEl.hidden = false;
@@ -549,11 +570,33 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       saveSessionState();
       return;
     }
+    if (target.kind === "text" && textViewEl && deps.getTextEditor) {
+      settingsViewEl.hidden = true;
+      notebookEl.hidden = true;
+      csvViewEl.hidden = true;
+      latexViewEl.hidden = true;
+      imageViewEl.hidden = true;
+      pdfViewEl.hidden = true;
+      textViewEl.hidden = false;
+      deps.setCurrentPath(target.path);
+      deps.setDirty(target.dirty);
+      deps.getTextEditor().load(target.content, {
+        path: target.path,
+        dirty: target.dirty,
+        viewState: target.textViewState,
+      });
+      deps.updateTitle();
+      deps.renderOutline();
+      deps.getTextEditor().focus(Boolean(target.textViewState));
+      saveSessionState();
+      return;
+    }
     if (target.kind === "image") {
       settingsViewEl.hidden = true;
       notebookEl.hidden = true;
       csvViewEl.hidden = true;
       latexViewEl.hidden = true;
+      if (textViewEl) textViewEl.hidden = true;
       pdfViewEl.hidden = true;
       imageViewEl.hidden = false;
       deps.setCurrentPath(target.path);
@@ -569,6 +612,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
       notebookEl.hidden = true;
       csvViewEl.hidden = true;
       latexViewEl.hidden = true;
+      if (textViewEl) if (textViewEl) textViewEl.hidden = true;
       imageViewEl.hidden = true;
       pdfViewEl.hidden = false;
       deps.setCurrentPath(target.path);
@@ -586,6 +630,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     settingsViewEl.hidden = true;
     csvViewEl.hidden = true;
     latexViewEl.hidden = true;
+    if (textViewEl) textViewEl.hidden = true;
     imageViewEl.hidden = true;
     pdfViewEl.hidden = true;
     notebookEl.hidden = false;
@@ -706,6 +751,7 @@ export function createTabsManagerController(deps: TabsManagerDeps): TabsManagerC
     settingsViewEl.hidden = true;
     csvViewEl.hidden = true;
     latexViewEl.hidden = true;
+    if (textViewEl) textViewEl.hidden = true;
     imageViewEl.hidden = true;
     pdfViewEl.hidden = true;
     emptyWorkspaceEl.hidden = false;

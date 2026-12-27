@@ -62,14 +62,19 @@ pub(crate) async fn ai_assist(
     context_before: String,
     exports: HashMap<String, String>,
     workspace_dir: Option<String>,
+    extra_system_prompt: Option<String>,
 ) -> Result<AiAssistResult, String> {
     blocking(move || {
         let cfg = resolve_hierarchical_config(workspace_dir);
+        let effective_system_prompt = extra_system_prompt
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| cfg.ai_system_prompt.clone());
         let payload = serde_json::json!({
             "provider": cfg.ai_provider,
             "model": cfg.ai_model,
             "api_key": cfg.ai_api_key,
-            "custom_system_prompt": cfg.ai_system_prompt,
+            "custom_system_prompt": effective_system_prompt,
             "prompt": prompt,
             "cell_source": cell_source,
             "context_before": context_before,
@@ -100,15 +105,20 @@ pub(crate) async fn ai_chat(
     exports: HashMap<String, String>,
     context_files: Option<Vec<AiChatContextFileDto>>,
     workspace_dir: Option<String>,
+    extra_system_prompt: Option<String>,
 ) -> Result<AiChatResult, String> {
     blocking(move || {
         let cfg = resolve_hierarchical_config(workspace_dir);
+        let effective_system_prompt = extra_system_prompt
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| cfg.ai_system_prompt.clone());
         let payload = serde_json::json!({
             "action": "chat",
             "provider": cfg.ai_provider,
             "model": cfg.ai_model,
             "api_key": cfg.ai_api_key,
-            "custom_system_prompt": cfg.ai_system_prompt,
+            "custom_system_prompt": effective_system_prompt,
             "messages": messages,
             "notebook_source": notebook_source,
             "exports": exports,
