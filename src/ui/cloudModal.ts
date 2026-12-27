@@ -518,10 +518,10 @@ export function createCloudModalController(deps: CloudModalDeps): CloudModalCont
 
   function updateAiProviderRowsVisibility() {
     const isCloud = cfgAiProviderSelect.value === "physpy_cloud";
-    cfgAiCloudPanel.hidden = !isCloud;
+    cfgAiCloudPanel.hidden = false;
     cfgAiLocalModelRow.hidden = isCloud;
     cfgAiApiKeyRow.hidden = isCloud;
-    if (isCloud && getCurrentCloudUser()) {
+    if (getCurrentCloudUser()) {
       void refreshSettingsCloudStatus();
     }
   }

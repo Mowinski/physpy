@@ -356,3 +356,178 @@ export async function callCloudVoiceRefine(
   }
   return (await res.json()) as CloudVoiceRefineResult;
 }
+
+// --- Cloud Project Snapshots (Pro) -----------------------------------------
+
+export interface CloudProjectSnapshotItem {
+  id: string;
+  projectId: string;
+  projectName: string;
+  snapshotId: string;
+  note: string;
+  rootsCount: number;
+  sizeBytes: number;
+  snapshotTime: string;
+  createdAt?: string;
+}
+
+export async function uploadProjectSnapshot(
+  params: {
+    projectId: string;
+    projectName: string;
+    snapshotId: string;
+    note?: string;
+    rootsCount: number;
+    snapshotTime?: string;
+  },
+  archiveBytes: Uint8Array,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<CloudProjectSnapshotItem> {
+  const token = await getRequiredIdToken();
+  const baseUrl = getFunctionsBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      "PhysPy Cloud Functions URL is not configured (missing VITE_FIREBASE_PROJECT_ID / VITE_FIREBASE_FUNCTIONS_URL).",
+    );
+  }
+  const query = new URLSearchParams({
+    projectId: params.projectId,
+    projectName: params.projectName,
+    snapshotId: params.snapshotId,
+    note: params.note ?? "",
+    rootsCount: String(params.rootsCount),
+    snapshotTime: params.snapshotTime ?? new Date().toISOString(),
+  });
+  const url = `${baseUrl}/uploadProjectSnapshot?${query.toString()}`;
+  const bodyBytes = new Uint8Array(archiveBytes.byteLength);
+  bodyBytes.set(archiveBytes);
+
+  if (typeof XMLHttpRequest !== "undefined") {
+    return new Promise<CloudProjectSnapshotItem>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+      xhr.upload.onprogress = (ev) => {
+        if (onProgress) {
+          const total = ev.lengthComputable && ev.total > 0 ? ev.total : bodyBytes.byteLength;
+          onProgress(ev.loaded, total);
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText) as CloudProjectSnapshotItem);
+          } catch {
+            reject(new Error("Invalid JSON response from uploadProjectSnapshot"));
+          }
+        } else {
+          try {
+            const parsed = JSON.parse(xhr.responseText) as { message?: string; error?: string };
+            reject(new Error(parsed.message || parsed.error || `HTTP ${xhr.status}`));
+          } catch {
+            reject(new Error(`HTTP ${xhr.status}`));
+          }
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error(`Cannot reach PhysPy Cloud (uploadProjectSnapshot at ${url}).`));
+      };
+
+      xhr.send(bodyBytes.buffer);
+    });
+  }
+
+  const res = await cloudFetch(`uploadProjectSnapshot?${query.toString()}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      Authorization: `Bearer ${token}`,
+    },
+    body: bodyBytes.buffer,
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+  return (await res.json()) as CloudProjectSnapshotItem;
+}
+
+export async function listCloudProjectSnapshots(): Promise<CloudProjectSnapshotItem[]> {
+  const token = await getRequiredIdToken();
+  const res = await cloudFetch("listProjectSnapshots", {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+  const data = (await res.json()) as { snapshots?: CloudProjectSnapshotItem[] };
+  return Array.isArray(data.snapshots) ? data.snapshots : [];
+}
+
+export async function downloadCloudProjectSnapshot(
+  id: string,
+  onProgress?: (loaded: number, total: number) => void,
+  fallbackTotalBytes = 0,
+): Promise<Uint8Array> {
+  const token = await getRequiredIdToken();
+  const res = await cloudFetch(`downloadProjectSnapshot?id=${encodeURIComponent(id)}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+
+  const contentLen = Number.parseInt(res.headers.get("content-length") ?? "0", 10);
+  const total = Number.isFinite(contentLen) && contentLen > 0 ? contentLen : fallbackTotalBytes;
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const buf = await res.arrayBuffer();
+    const arr = new Uint8Array(buf);
+    onProgress?.(arr.byteLength, arr.byteLength);
+    return arr;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.(loaded, total);
+    }
+  }
+
+  const combined = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  onProgress?.(loaded, loaded || total);
+  return combined;
+}
+
+export async function deleteCloudProjectSnapshot(id: string): Promise<void> {
+  const token = await getRequiredIdToken();
+  const res = await cloudFetch(`deleteProjectSnapshot?id=${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+}
